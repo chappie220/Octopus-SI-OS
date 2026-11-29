@@ -290,6 +290,57 @@ test("event sources summarize the latest deliveries after more than 10,000 index
   }
 });
 
+test("exact tool calls can open older indexed results and unindexed results", async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-tool-result-window-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const durableRoot = path.join(root, "ledger");
+  const blobs = path.join(durableRoot, "blobs");
+  await fs.mkdir(blobs, { recursive: true });
+  const { blake3 } = require("@noble/hashes/blake3");
+  const label = "file.read.result";
+  const writeBlob = async (body) => {
+    const hash = Buffer.from(blake3(body)).toString("hex");
+    await fs.writeFile(path.join(blobs, hash), body);
+    return hash;
+  };
+  const payload = Buffer.from(JSON.stringify({ correlation_id: "first", body: { text: "original tool result" } }));
+  const payloadHash = await writeBlob(payload);
+  const manifestHash = await writeBlob(Buffer.from(JSON.stringify({
+    label, payload_path: path.join(blobs, payloadHash), payload_content_hash: payloadHash,
+  })));
+  const toolResult = (seq, hash, run = "run-1") => ({
+    seq, lamport: seq + 1, recorded_at_unix_ms: 1000 + seq, trace: "trace-1",
+    kind: "InterfaceOutbound", from: { Interface: "tools" }, to: { Interface: "chat_iface" },
+    artifact: { id: `${label}:${hash}`, content: [...Buffer.from(hash, "hex")] },
+    invocation_metadata: { runtime: { run, ee: "ee-1", worker: "worker-1", checkpoint: "cp-1", interface: "tools", epoch: 1 } },
+  });
+  const lines = [];
+  let offset = 0;
+  const entries = Array.from({ length: 2_003 }, (_, seq) => {
+    const row = toolResult(seq, seq < 2 ? manifestHash : seq.toString(16).padStart(64, "0"), seq === 0 ? "other-run" : "run-1");
+    const line = `${JSON.stringify(row)}\n`;
+    const startOffset = offset;
+    offset += Buffer.byteLength(line);
+    lines.push(line);
+    return { row, startOffset, endOffset: offset };
+  });
+  lines.push(`${JSON.stringify(toolResult(entries.length, "cd".repeat(32)))}\n`);
+  await fs.writeFile(path.join(durableRoot, "movements.jsonl"), lines.join(""));
+  createLedgerIndex(path.join(durableRoot, "ledger-index.sqlite"), entries, offset);
+  const store = createProjectionContext({ resolveRepoRoot: () => root, octopusHome: () => root });
+  store.resolveLedgerArtifactPayload = async (row) => ({ correlation_id: row.seq < 2 ? "first" : `call-${row.seq}` });
+  try {
+    const projection = { durableRoot };
+    const source = await store.admittedArtifactBytes(projection, { run_id: "run-1", call_id: "first" });
+    assert.equal(source.base64, payload.toString("base64"));
+    assert.equal((await store.admittedToolResultMovement(projection, "run-1", "first")).seq, 1);
+    assert.equal((await store.admittedToolResultMovement(projection, "run-1", `call-${entries.length}`)).seq, entries.length);
+    assert.equal(await store.admittedToolResultMovement(projection, "other-run", "call-2"), null);
+  } finally {
+    store.close();
+  }
+});
+
 test("incremental ledger, chat index, and required artifact caches reuse memory without reopening SQLite or blobs", async () => {
   const { blake3 } = require("@noble/hashes/blake3");
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-mem-reuse-")));

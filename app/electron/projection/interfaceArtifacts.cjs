@@ -431,11 +431,21 @@ function interfaceArtifactsProjection(store) {
   }
 
   async function admittedToolResultMovement(projection, runId, callId) {
+    async function findCall(rows, ledgerPath) {
+      for (const row of rows) {
+        const movement = ledgerPath ? normalizeIndexedProjectionMovement(row, ledgerPath) : row;
+        if (movementRunId(movement) !== runId || movement.kind !== "InterfaceOutbound"
+          || !ledgerArtifactLabel(movement).endsWith(".result")) continue;
+        const payload = objectOrEmpty(await store.resolveLedgerArtifactPayload(movement));
+        if (stringValue(payload.call_id ?? payload.correlation_id) === callId) return movement;
+      }
+      return null;
+    }
+
     const index = await openValidatedLedgerIndex(projection);
-    let rows;
     if (index) {
       try {
-        rows = index.database.prepare(
+        const rows = index.database.prepare(
           `SELECT
              seq, lamport, recorded_at_unix_ms, trace, kind, mark,
              from_kind, from_id, to_kind, to_id,
@@ -443,25 +453,20 @@ function interfaceArtifactsProjection(store) {
              runtime_run, runtime_checkpoint, runtime_interface
            FROM movements
            WHERE runtime_run = ? AND kind = 'InterfaceOutbound' AND artifact_id LIKE '%.result:%'
-           ORDER BY seq DESC
-           LIMIT 2000`,
-        ).all(runId).reverse().map((row) => normalizeIndexedProjectionMovement(row, index.ledgerPath));
+           ORDER BY seq ASC`,
+        ).iterate(runId);
+        const match = await findCall(rows, index.ledgerPath);
+        if (match) return match;
+        const tail = await readInterfaceArtifactLedgerTail(
+          index.ledgerPath, index.durableEndOffset, index.watermark, runId, "", new Set(), -1,
+        );
+        if (tail !== null) return await findCall(tail);
       } finally {
         index.database.close();
       }
-    } else {
-      await store.refreshLedgerProjection(projection);
-      rows = projection.ledgerRows.filter((row) => (
-        movementRunId(row) === runId
-        && stringValue(row.kind) === "InterfaceOutbound"
-        && ledgerArtifactLabel(row).endsWith(".result")
-      ));
     }
-    for (const row of rows.filter(isAdmittedInterfaceArtifactMovement)) {
-      const payload = objectOrEmpty(await store.resolveLedgerArtifactPayload(row));
-      if (stringValue(payload.call_id ?? payload.correlation_id) === callId) return row;
-    }
-    return null;
+    await store.refreshLedgerProjection(projection);
+    return findCall(projection.ledgerRows);
   }
 
   async function attachInterfaceArtifactTransferProjection(row, readinessCache) {

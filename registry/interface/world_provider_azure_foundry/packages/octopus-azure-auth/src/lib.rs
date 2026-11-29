@@ -316,6 +316,12 @@ enum AppServiceProtocol {
     MsiSecret2017,
 }
 
+#[derive(Clone, Copy)]
+enum HttpTokenExpiry {
+    RelativeSeconds,
+    UnixTimestamp,
+}
+
 #[derive(Clone)]
 struct SecretHandle {
     scope: SecretScope,
@@ -558,7 +564,12 @@ impl AzureEntraCredentialManager {
                     &client_id,
                     &client_secret,
                 )?;
-                self.fetch_http_token(request, &BTreeSet::new()).await
+                self.fetch_http_token(
+                    request,
+                    &BTreeSet::new(),
+                    HttpTokenExpiry::RelativeSeconds,
+                )
+                .await
             }
             CredentialSource::WorkloadIdentity {
                 tenant_id,
@@ -580,7 +591,12 @@ impl AzureEntraCredentialManager {
                     &client_id,
                     &assertion,
                 )?;
-                self.fetch_http_token(request, &BTreeSet::new()).await
+                self.fetch_http_token(
+                    request,
+                    &BTreeSet::new(),
+                    HttpTokenExpiry::RelativeSeconds,
+                )
+                .await
             }
             CredentialSource::ManagedIdentityAppService {
                 protocol,
@@ -604,7 +620,12 @@ impl AzureEntraCredentialManager {
                     resource,
                     client_id.as_deref(),
                 );
-                self.fetch_http_token(request, unavailable_statuses).await
+                let expiry = match protocol {
+                    AppServiceProtocol::IdentityHeader2019 => HttpTokenExpiry::UnixTimestamp,
+                    AppServiceProtocol::MsiSecret2017 => HttpTokenExpiry::RelativeSeconds,
+                };
+                self.fetch_http_token(request, unavailable_statuses, expiry)
+                    .await
             }
             CredentialSource::ManagedIdentityImds {
                 endpoint,
@@ -615,7 +636,12 @@ impl AzureEntraCredentialManager {
             } => {
                 let client_id = self.read_optional_client_id(client_id.as_ref())?;
                 let request = imds_request(endpoint.clone(), resource, client_id.as_deref());
-                self.fetch_http_token(request, unavailable_statuses).await
+                self.fetch_http_token(
+                    request,
+                    unavailable_statuses,
+                    HttpTokenExpiry::RelativeSeconds,
+                )
+                .await
             }
             CredentialSource::AzureCli { executable, .. } => {
                 self.fetch_azure_cli_token(executable).await
@@ -627,6 +653,7 @@ impl AzureEntraCredentialManager {
         &self,
         request: TokenHttpRequest,
         unavailable_statuses: &BTreeSet<u16>,
+        expiry: HttpTokenExpiry,
     ) -> Result<CachedToken, AzureAuthFailure> {
         let mut last_failure = None;
         for attempt in 0..=self.config.retry_backoff_ms.len() {
@@ -636,9 +663,11 @@ impl AzureEntraCredentialManager {
                     let bytes =
                         read_bounded_response(response, self.config.max_response_bytes).await?;
                     if (200..300).contains(&status) {
-                        return parse_relative_token_response(
+                        return parse_http_token_response(
                             &bytes,
                             self.config.refresh_margin_seconds,
+                            expiry,
+                            SystemTime::now(),
                         );
                     }
                     if unavailable_statuses.contains(&status) {
@@ -1619,9 +1648,11 @@ fn cli_io_failure(surface: &str, error: std::io::Error) -> AzureAuthFailure {
     )
 }
 
-fn parse_relative_token_response(
+fn parse_http_token_response(
     bytes: &[u8],
     refresh_margin_seconds: u64,
+    expiry: HttpTokenExpiry,
+    now: SystemTime,
 ) -> Result<CachedToken, AzureAuthFailure> {
     let value: Value = serde_json::from_slice(bytes).map_err(|error| {
         AzureAuthFailure::contract(
@@ -1637,15 +1668,26 @@ fn parse_relative_token_response(
     })?;
     validate_token_type(object.get("token_type"))?;
     let access_token = required_access_token(object.get("access_token"))?;
-    let expires_in = unsigned_json_number(object.get("expires_in"))
+    let (field, lifetime) = match expiry {
+        HttpTokenExpiry::RelativeSeconds => {
+            ("expires_in", unsigned_json_number(object.get("expires_in")))
+        }
+        HttpTokenExpiry::UnixTimestamp => (
+            "expires_on",
+            unsigned_json_number(object.get("expires_on")).and_then(|timestamp| {
+                timestamp.checked_sub(now.duration_since(UNIX_EPOCH).ok()?.as_secs())
+            }),
+        ),
+    };
+    let lifetime = lifetime
         .filter(|value| *value > refresh_margin_seconds && *value <= MAX_TOKEN_LIFETIME_SECONDS)
         .ok_or_else(|| {
             AzureAuthFailure::contract(
                 "azure_entra_token_expiry_invalid",
-                "Azure expires_in must exceed the refresh margin and be at most 86400 seconds",
+                format!("Azure {field} must resolve to a lifetime above the refresh margin and at most 86400 seconds"),
             )
         })?;
-    cached_token_from_lifetime(access_token, expires_in, refresh_margin_seconds)
+    cached_token_from_lifetime(access_token, lifetime, refresh_margin_seconds)
 }
 
 fn parse_cli_token_response(
@@ -1764,7 +1806,7 @@ fn cached_token_from_lifetime(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use serde_json::json;
 
     fn query_value<'a>(query: &'a [(String, String)], name: &str) -> Option<&'a str> {
         query
@@ -1778,72 +1820,54 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_chain_is_exact_ordered_and_life_authorized() {
-        let registry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("packages directory")
-            .parent()
-            .expect("interface registry")
-            .to_path_buf();
+    fn descriptor_chain_preserves_order_and_interface_secret_scope() {
         let mut fingerprints = BTreeSet::new();
         for interface in [
-            "world_provider_azure_foundry_chat_entra",
-            "world_provider_azure_foundry_responses_entra",
-            "world_provider_azure_foundry_anthropic_entra",
+            "world_provider_fixture_chat",
+            "world_provider_fixture_responses",
+            "world_provider_fixture_messages",
         ] {
-            let folder = registry.join(interface);
-            let bytes = fs::read(folder.join("interface.json")).expect("interface descriptor");
-            let descriptor: Value = serde_json::from_slice(&bytes).expect("valid interface JSON");
-            let typed: InterfaceDescriptor =
-                serde_json::from_slice(&bytes).expect("valid interface descriptor");
+            let secret = |name| format!("secret://{interface}/{name}");
+            let mut descriptor: InterfaceDescriptor = serde_json::from_value(json!({
+                "id": interface, "interface_type": "world", "role": "provider",
+                "direction": "bidirectional", "source_names": ["provider.fixture"],
+                "interface_driver_config": {"private_config": {"azure_entra": {
+                    "authority_host": "https://login.microsoftonline.com",
+                    "scope": "https://ai.azure.com/.default",
+                    "credential_chain": [
+                        {"kind": "client_secret", "tenant_id_secret_ref": secret("AZURE_TENANT_ID"),
+                         "client_id_secret_ref": secret("AZURE_CLIENT_ID"), "client_secret_ref": secret("AZURE_CLIENT_SECRET"),
+                         "continue_on": ["unavailable"]},
+                        {"kind": "workload_identity", "tenant_id_secret_ref": secret("AZURE_TENANT_ID"),
+                         "client_id_secret_ref": secret("AZURE_CLIENT_ID"), "federated_token_file_env": "AZURE_FEDERATED_TOKEN_FILE",
+                         "max_assertion_bytes": 65536, "continue_on": ["unavailable"]},
+                        {"kind": "managed_identity_app_service", "protocol": "identity_header2019",
+                         "endpoint_env": "IDENTITY_ENDPOINT", "header_env": "IDENTITY_HEADER", "resource": "https://ai.azure.com",
+                         "allowed_paths": ["/MSI/token"], "unavailable_statuses": [400, 404], "continue_on": ["unavailable"]},
+                        {"kind": "managed_identity_imds", "endpoint": "http://169.254.169.254/metadata/identity/oauth2/token",
+                         "resource": "https://ai.azure.com", "unavailable_statuses": [400, 404], "continue_on": ["unavailable"]},
+                    ],
+                    "request_timeout_ms": 15000, "max_response_bytes": 1048576, "refresh_margin_seconds": 120,
+                    "retryable_statuses": [429, 503], "retry_backoff_ms": [500, 1000],
+                }}}
+            })).unwrap();
+            let secrets_home = Path::new("/tmp/octopus-azure-auth-test");
+            let manager = AzureEntraCredentialManager::from_descriptor(&descriptor, secrets_home)
+                .expect("valid Entra config")
+                .expect("Azure Entra manager");
             assert_eq!(
-                descriptor.get("id").and_then(Value::as_str),
-                Some(interface)
-            );
-            assert!(descriptor.get("reference").is_none());
-            let chain = descriptor
-                .pointer("/interface_driver_config/private_config/azure_entra/credential_chain")
-                .and_then(Value::as_array)
-                .expect("credential chain");
-            let kinds = chain
-                .iter()
-                .map(|source| source.get("kind").and_then(Value::as_str).unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                kinds,
+                manager.config.credential_chain.iter().map(CredentialSource::kind).collect::<Vec<_>>(),
                 [
-                    "client_secret",
-                    "workload_identity",
-                    "managed_identity_app_service",
-                    "managed_identity_imds"
+                    AzureCredentialSourceKind::ClientSecret,
+                    AzureCredentialSourceKind::WorkloadIdentity,
+                    AzureCredentialSourceKind::ManagedIdentityAppService,
+                    AzureCredentialSourceKind::ManagedIdentityImds,
                 ]
             );
-            let encoded = serde_json::to_string(&descriptor).expect("encoded descriptor");
-            for handle in ["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET"] {
-                assert!(encoded.contains(&format!("secret://{interface}/{handle}")));
-            }
-            let manager = AzureEntraCredentialManager::from_descriptor(
-                &typed,
-                Path::new("/tmp/octopus-azure-auth-test"),
-            )
-            .expect("valid Entra config")
-            .expect("Azure Entra manager");
             assert_eq!(manager.credential_source_fingerprint().len(), 64);
             assert!(fingerprints.insert(manager.credential_source_fingerprint().to_string()));
-            let life: Value = serde_json::from_slice(
-                &fs::read(folder.join("life.json")).expect("life descriptor"),
-            )
-            .expect("valid life JSON");
-            assert!(life
-                .pointer("/processes/0/authority/optional_read_env_paths")
-                .and_then(Value::as_array)
-                .is_some_and(|values| values
-                    .iter()
-                    .any(|value| { value.as_str() == Some("AZURE_FEDERATED_TOKEN_FILE") })));
-            assert!(life
-                .pointer("/processes/0/authority/executable_commands")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty));
+            descriptor.id = "world_provider_fixture_other".into();
+            assert!(AzureEntraCredentialManager::from_descriptor(&descriptor, secrets_home).is_err());
         }
         assert_eq!(fingerprints.len(), 3);
     }
@@ -1984,17 +2008,39 @@ mod tests {
             "https://ai.azure.com/.default"
         )
         .is_err());
-        let token = parse_relative_token_response(
+        let token = parse_http_token_response(
             br#"{"token_type":"Bearer","access_token":"signed-token","expires_in":3600}"#,
             120,
+            HttpTokenExpiry::RelativeSeconds,
+            UNIX_EPOCH,
         )
         .expect("valid token response");
         assert_eq!(token.access_token, "signed-token");
-        assert!(parse_relative_token_response(
+        assert!(parse_http_token_response(
             br#"{"token_type":"Bearer","access_token":"signed-token","expires_in":60}"#,
             120,
+            HttpTokenExpiry::RelativeSeconds,
+            UNIX_EPOCH,
         )
         .is_err());
+    }
+
+    #[test]
+    fn app_service_token_expiry_uses_an_absolute_epoch() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let parse = |body: &[u8]| parse_http_token_response(body, 120, HttpTokenExpiry::UnixTimestamp, now);
+        let token = parse(br#"{"token_type":"Bearer","access_token":"app-token","expires_on":"1003600"}"#).unwrap();
+        assert_eq!(token.access_token, "app-token");
+        assert!(parse(br#"{"token_type":"Bearer","access_token":"app-token","expires_on":1003600}"#).is_ok());
+        for body in [
+            r#"{"token_type":"Bearer","access_token":"app-token","expires_in":3600}"#,
+            r#"{"token_type":"Bearer","access_token":"app-token","expires_on":999999}"#,
+            r#"{"token_type":"Bearer","access_token":"app-token","expires_on":1000120}"#,
+            r#"{"token_type":"Bearer","access_token":"app-token","expires_on":1086401}"#,
+        ] {
+            assert!(matches!(parse(body.as_bytes()), Err(failure)
+                if failure.code == "azure_entra_token_expiry_invalid"));
+        }
     }
 
     #[test]

@@ -320,8 +320,8 @@ jobs:
           cargo test --locked -p octopus-mcp-client --lib every_remote_mcp_operation_is_interface_local_and_strictly_loadable
           cargo test --locked -p octopus-operator-chat-client --lib every_registry_provider_catalog_admits_its_default_model_and_effort
 
-      - name: OpenAI-compatible provider replay and operation receipts
-        run: cargo test --locked -p octopus-world-provider-openai-compatible --lib
+      - name: OpenAI-compatible provider replay, operation receipts and Azure credentials
+        run: cargo test --locked -p octopus-world-provider-openai-compatible -p octopus-azure-auth --lib
 
   native-client:
     runs-on: macos-latest
