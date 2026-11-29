@@ -84,7 +84,7 @@ fn private_directory(parent: &File, name: &std::ffi::OsStr) -> io::Result<Option
     }
     let directory = native::child(parent, name, true)?;
     let reopened = native::state(parent, name)?;
-    if FileIdentity::of(&directory.metadata()?)? != state.identity
+    if FileIdentity::of_file(&directory)? != state.identity
         || reopened.identity != state.identity
         || reopened.kind != state.kind
         || reopened.mode != state.mode
@@ -101,7 +101,8 @@ fn roots(path: &Path) -> io::Result<Vec<HistoryRoot>> {
 fn roots_with_ancestry(path: &Path, ancestors: &mut Vec<PathBuf>) -> io::Result<(Vec<HistoryRoot>, bool)> {
     namespace::validate_absolute(path)?;
     let parent = path.parent().ok_or_else(|| invalid("history path has no parent"))?;
-    let mut current_path = PathBuf::from("/");
+    let mut current_path = parent.ancestors().take_while(|ancestor| ancestor.is_absolute())
+        .last().ok_or_else(|| invalid("history path has no absolute root"))?.to_path_buf();
     let mut current = native::directory(&current_path)?;
     let mut roots = Vec::new();
     let mut parts = parent.components().filter_map(|part| match part {
@@ -122,7 +123,7 @@ fn roots_with_ancestry(path: &Path, ancestors: &mut Vec<PathBuf>) -> io::Result<
             Err(error) => return Err(error),
         };
         let state = native::state(&current, name)?;
-        if state.kind != DirectoryEntryKind::Directory || FileIdentity::of(&directory.metadata()?)? != state.identity {
+        if state.kind != DirectoryEntryKind::Directory || FileIdentity::of_file(&directory)? != state.identity {
             return Err(invalid("original history ancestor changed identity"));
         }
         current = directory;

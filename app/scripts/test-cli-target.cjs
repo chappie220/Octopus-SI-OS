@@ -12,12 +12,14 @@ test("a CLI distribution resolves the target of the machine that builds it", () 
     "aarch64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl",
     "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
     "x86_64-unknown-linux-musl",
   ]);
   for (const [platform, architecture, libc, triple] of [
     ["darwin", "arm64", undefined, "aarch64-apple-darwin"],
     ["darwin", "x64", undefined, "x86_64-apple-darwin"],
+    ["win32", "x64", undefined, "x86_64-pc-windows-msvc"],
     ["linux", "arm64", "gnu", "aarch64-unknown-linux-gnu"],
     ["linux", "arm64", "musl", "aarch64-unknown-linux-musl"],
     ["linux", "x64", "gnu", "x86_64-unknown-linux-gnu"],
@@ -30,10 +32,11 @@ test("a CLI distribution resolves the target of the machine that builds it", () 
   }
 });
 
-test("a Linux distribution is headless and a macOS one keeps every macOS part", () => {
+test("distribution components follow the host platform", () => {
   const all = (value) => ({ client_filesystem: value, desktop_native: value, managed_codex: value, code_signing: value });
   assert.deepEqual(resolveCliTarget({ platform: "darwin", architecture: "arm64" }).components, all(true));
   assert.deepEqual(resolveCliTarget({ platform: "darwin", architecture: "x64" }).components, all(true));
+  assert.deepEqual(resolveCliTarget({ platform: "win32", architecture: "x64" }).components, all(false));
   for (const architecture of ["x64", "arm64"]) {
     for (const libc of ["gnu", "musl"]) {
       assert.deepEqual(resolveCliTarget({ platform: "linux", architecture, libc }).components, { ...all(false), managed_codex: true });
@@ -42,7 +45,7 @@ test("a Linux distribution is headless and a macOS one keeps every macOS part", 
 });
 
 test("an unsupported host, an unknown target and a cross build are refused by name", () => {
-  assert.throws(() => hostTarget("win32", "x64"), /not built on win32-x64; supported targets: aarch64-apple-darwin/);
+  assert.throws(() => hostTarget("win32", "ia32"), /not built on win32-ia32; supported targets: aarch64-apple-darwin/);
   assert.throws(() => hostTarget("linux", "riscv64", "gnu"), /not built on linux-riscv64-gnu/);
   assert.throws(() => hostTarget("linux", "x64", "uclibc"), /not built on linux-x64-uclibc/);
   assert.throws(() => resolveCliTarget({ platform: "freebsd", architecture: "x64" }), /not built on freebsd-x64/);

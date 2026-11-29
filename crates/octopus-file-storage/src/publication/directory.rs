@@ -278,7 +278,7 @@ fn parents_match(plan: &Plan) -> io::Result<bool> {
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(false),
             Err(error) => return Err(error),
         };
-        if FileIdentity::of(&parent.metadata()?)? != *identity { return Ok(false); }
+        if FileIdentity::of_file(&parent)? != *identity { return Ok(false); }
     }
     Ok(true)
 }
@@ -301,14 +301,14 @@ fn collect(root: &File, relative: &Path, algorithm: DigestAlgorithm, metadata: b
             let state = native::state(root, &name)?;
             let child = native::child(root, &name, true)?;
             if state.kind != DirectoryEntryKind::Directory || state.mode & 0o077 != 0
-                || FileIdentity::of(&child.metadata()?)? != state.identity
+                || FileIdentity::of_file(&child)? != state.identity
             { return Err(invalid("reserved publication metadata is not an exact private directory")); }
             continue;
         }
         let item = capture_entry_at(root, &name, relative_path.clone(), algorithm)?;
         let child = if item.kind == DirectoryEntryKind::Directory {
             let child = native::child(root, &name, true)?;
-            if FileIdentity::of(&child.metadata()?)? != item.identity { return Err(invalid("manifest directory changed identity")); }
+            if FileIdentity::of_file(&child)? != item.identity { return Err(invalid("manifest directory changed identity")); }
             Some(child)
         } else { None };
         entries.push(item);
@@ -329,7 +329,7 @@ fn capture_entry_at(parent: &File, name: &std::ffi::OsStr, relative_path: PathBu
         DirectoryEntryKind::File => {
             let file = native::child(parent, name, false)?;
             let metadata = file.metadata()?;
-            if FileIdentity::of(&metadata)? != before.identity { return Err(invalid("manifest file changed identity")); }
+            if FileIdentity::of_file(&file)? != before.identity { return Err(invalid("manifest file changed identity")); }
             (before.bytes, Some(digest_file_cached(&file, &metadata, algorithm)?))
         },
         DirectoryEntryKind::Symlink => {
@@ -349,7 +349,7 @@ pub(super) fn capture_entry(path: &Path, relative_path: PathBuf, algorithm: Dige
 pub(super) fn capture(path: &Path, algorithm: DigestAlgorithm, metadata: bool, identity: &FileIdentity) -> io::Result<DirectoryPreimage> {
     let root = native::directory(path)?;
     let before = root.metadata()?;
-    if FileIdentity::of(&before)? != *identity { return Err(invalid("directory publication source changed its held identity")); }
+    if FileIdentity::of_file(&root)? != *identity { return Err(invalid("directory publication source changed its held identity")); }
     let mut entries = Vec::new();
     collect(&root, Path::new(""), algorithm, metadata, &mut entries)?;
     entries.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
@@ -401,7 +401,7 @@ fn matches(path: &Path, expected: &DirectoryPreimage) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    if !metadata.is_dir() || FileIdentity::of(&metadata)? != expected.identity { return Ok(false); }
+    if !metadata.is_dir() || FileIdentity::of_path(path, &metadata)? != expected.identity { return Ok(false); }
     Ok(capture(path, expected.digest_algorithm, false, &expected.identity)? == *expected)
 }
 
@@ -589,7 +589,31 @@ fn rename_no_replace(movement: &DirectoryMove, parents: &BTreeMap<PathBuf, FileI
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         return if result == 0 { crate::sync_ordered(&source_parent)?; crate::sync_ordered(&destination_parent) } else { Err(io::Error::last_os_error()) };
     }
-    #[cfg(not(unix))] { let _ = (source, destination, parents); Err(io::Error::new(io::ErrorKind::Unsupported, "directory publication requires native no-replace moves")) }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+        let parent = |path: &Path| native::pinned_directory(path, parents.get(path).ok_or_else(|| invalid("move lost its original parent identity"))?);
+        let source_parent = parent(source.parent().ok_or_else(|| invalid("move source has no parent"))?)?;
+        let _destination_parent = parent(destination.parent().ok_or_else(|| invalid("move destination has no parent"))?)?;
+        let state = native::state(&source_parent, source.file_name().ok_or_else(|| invalid("move source has no name"))?)?;
+        if state.kind != DirectoryEntryKind::Directory || state.identity != movement.expected.identity {
+            return Err(invalid("native move source differs from its original file identity"));
+        }
+        let wide = |path: &Path| -> io::Result<Vec<u16>> {
+            let mut name = path.as_os_str().encode_wide().collect::<Vec<_>>();
+            if name.contains(&0) { return Err(invalid("directory move path contains NUL")); }
+            name.push(0);
+            Ok(name)
+        };
+        let from = wide(source)?;
+        let to = wide(destination)?;
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))] { let _ = (source, destination, parents); Err(io::Error::new(io::ErrorKind::Unsupported, "directory publication requires native no-replace moves")) }
 }
 
 fn sync_preimage(path: &Path, expected: &DirectoryPreimage) -> io::Result<()> {
@@ -598,14 +622,24 @@ fn sync_preimage(path: &Path, expected: &DirectoryPreimage) -> io::Result<()> {
             let entry_path = path.join(&entry.relative_path);
             let parent = native::directory(entry_path.parent().unwrap())?;
             let file = native::child(&parent, entry_path.file_name().unwrap(), false)?;
-            if FileIdentity::of(&file.metadata()?)? != entry.identity { return Err(invalid("directory member changed before durable preparation")); }
+            if FileIdentity::of_file(&file)? != entry.identity { return Err(invalid("directory member changed before durable preparation")); }
             crate::sync_ordered(&file)?;
         }
     }
     for entry in expected.entries.iter().rev() {
-        if entry.kind == DirectoryEntryKind::Directory { crate::sync_ordered(&native::pinned_directory(&path.join(&entry.relative_path), &entry.identity)?)?; }
+        if entry.kind == DirectoryEntryKind::Directory {
+            sync_preimage_directory(&path.join(&entry.relative_path), &entry.identity)?;
+        }
     }
-    crate::sync_ordered(&native::pinned_directory(path, &expected.identity)?)
+    sync_preimage_directory(path, &expected.identity)
+}
+
+fn sync_preimage_directory(path: &Path, identity: &FileIdentity) -> io::Result<()> {
+    let directory = native::pinned_directory(path, identity)?;
+    #[cfg(windows)]
+    { drop(directory); Ok(()) }
+    #[cfg(not(windows))]
+    crate::sync_ordered(&directory)
 }
 
 fn result(plan: &Plan, error: Option<String>) -> io::Result<DirectoryPublicationResult> {
@@ -628,11 +662,13 @@ fn execute(plan: &Plan, plan_path: &Path, index: usize, namespace: &mut Namespac
         return Err(invalid("directory move predecessor or destination differs from the exact requested manifest"));
     }
     let outside = coordination_root(movement.source.parent().unwrap())?;
-    history::export_tree(&movement.source, &movement.expected.identity, &outside)?;
+    history::export_tree(&movement.source, &movement.expected.identity, &outside)
+        .map_err(|error| io::Error::new(error.kind(), format!("directory move history export failed: {error}")))?;
     if !absent(&movement.destination)? || !matches(&movement.source, &movement.expected)? {
         return Err(invalid("directory move changed during history export"));
     }
-    sync_preimage(&movement.source, &movement.expected)?;
+    sync_preimage(&movement.source, &movement.expected)
+        .map_err(|error| io::Error::new(error.kind(), format!("directory move preimage sync failed: {error}")))?;
     let prepared = PreparedMove { schema_version: 1, plan_hash: plan.plan_hash.clone(), index };
     write_record_once(&prepared_path(plan_path, index), &prepared)?;
     #[cfg(test)] interrupt_at(Interruption::DirectoryPrepared(index));
@@ -640,7 +676,8 @@ fn execute(plan: &Plan, plan_path: &Path, index: usize, namespace: &mut Namespac
     files.verify()?;
     exact_path(&movement.source)?;
     exact_path(&movement.destination)?;
-    rename_no_replace(movement, &plan.parents)?;
+    rename_no_replace(movement, &plan.parents)
+        .map_err(|error| io::Error::new(error.kind(), format!("native directory move failed: {error}")))?;
     namespace.moved(&movement.source, &movement.destination);
     files.moved(&movement.source, &movement.destination);
     namespace.verify()?;
@@ -714,7 +751,7 @@ pub fn publish_directory_moves(operation_id: &str, moves: &[DirectoryMove]) -> i
     } else {
         for movement in &plan.moves {
             for parent in [movement.source.parent().unwrap(), movement.destination.parent().unwrap()] {
-                plan.parents.insert(parent.to_path_buf(), FileIdentity::of(&std::fs::symlink_metadata(parent)?)?);
+                plan.parents.insert(parent.to_path_buf(), FileIdentity::of_path(parent, &std::fs::symlink_metadata(parent)?)?);
             }
         }
     }

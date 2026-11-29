@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from "react";
 import "../icon-glyphs/navigation";
 import { OcIconButton } from "../../design-system/components";
+import { useClientDocumentLanguage, useClientText } from "../../clientLanguage";
 import { Glyph } from "../IconGlyphs";
 import { clientNavigationDestinations, type ClientNavigationSection } from "../../shell/navigation";
 import type { ClientSurfaceDescriptor } from "../../shell/surfaceTypes";
@@ -34,8 +35,10 @@ export function NavigationRail({
   onOpenSettings: (section?: string) => void;
   onLogOut: () => void;
 }) {
+  const t = useClientText();
+  useClientDocumentLanguage();
   return (
-    <nav className={`navigation-rail${labeledDrawer ? " is-labeled-drawer" : ""}`} aria-hidden={disabled || undefined} inert={disabled || undefined} aria-label="App navigation" data-app-navigation-rail="true" onKeyDown={moveRailFocus}>
+    <nav className={`navigation-rail${labeledDrawer ? " is-labeled-drawer" : ""}`} aria-hidden={disabled || undefined} inert={disabled || undefined} aria-label={t("App navigation")} data-app-navigation-rail="true" onKeyDown={moveRailFocus}>
       <div className="navigation-rail-destinations">
         {clientNavigationDestinations.filter((destination) => surfaces.some((surface) => surface.id === destination.surfaceId)).map((destination) => (
           <div className="navigation-rail-item" key={destination.id}>
@@ -50,18 +53,18 @@ export function NavigationRail({
                 <span aria-hidden="true" className="navigation-drawer-item-icon">
                   <Glyph name={destination.id === activeSection ? destination.selectedGlyph : destination.glyph} size={18} />
                 </span>
-                <span>{destination.label}</span>
+                <span>{t(destination.label)}</span>
                 {destination.id === "inbox" && unreadCount > 0 ? <em className="navigation-drawer-badge">{unreadCount}</em> : null}
               </button>
             ) : (
               <>
-                <MessageTooltip label={destination.label} side="right" delayMs={300}>
+                <MessageTooltip label={t(destination.label)} side="right" delayMs={300}>
                   <OcIconButton
                     appearance="rail"
                     aria-current={destination.id === activeSection ? "page" : undefined}
                     data-navigation-destination={destination.id}
                     glyph={destination.id === activeSection ? destination.selectedGlyph : destination.glyph}
-                    label={destination.id === "inbox" && unreadCount > 0 ? `Inbox, ${unreadCount} unread` : destination.label}
+                    label={destination.id === "inbox" && unreadCount > 0 ? `${t("Inbox")}, ${unreadCount} ${t("unread")}` : t(destination.label)}
                     onClick={() => onNavigate(destination.id)}
                     selected={destination.id === activeSection}
                     title=""

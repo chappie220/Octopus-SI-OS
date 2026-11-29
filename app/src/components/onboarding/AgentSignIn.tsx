@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { signInAgent } from "../../clientAccess";
+import { useClientDocumentLanguage, useClientText } from "../../clientLanguage";
 import type { OctopusClientAccessStatus } from "../../electron";
 
 type Turnstile = {
@@ -53,6 +54,8 @@ export function AgentSignIn({ onDone, siteKey }: {
   onDone: (status: OctopusClientAccessStatus) => void;
   siteKey?: string;
 }) {
+  const t = useClientText();
+  useClientDocumentLanguage();
   const container = useRef<HTMLDivElement>(null);
   const widget = useRef<{ api: Turnstile; id: string } | null>(null);
   const submitting = useRef(false);
@@ -143,31 +146,31 @@ export function AgentSignIn({ onDone, siteKey }: {
       </header>
       <div className="welcome-stage">
         <form className="welcome-lock-form welcome-agent-form" method="post" onSubmit={(event) => { void submit(event); }}>
-          <h1 id="agent-sign-in-title" className="welcome-title">Sign in to Octopus Agent</h1>
+          <h1 id="agent-sign-in-title" className="welcome-title">{t("Sign in to Octopus Agent")}</h1>
           <label>
-            Username
+            {t("Username")}
             <span className="welcome-lock-row">
               <input className="welcome-lock-input" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={128} required autoFocus />
             </span>
           </label>
           <label>
-            Password
+            {t("Password")}
             <span className="welcome-lock-row">
               <input className="welcome-lock-input" name="password" type="password" autoComplete="current-password" maxLength={16_384} required />
             </span>
           </label>
-          <div ref={container} className="welcome-agent-challenge" aria-label="Cloudflare human verification" />
-          {siteKey && loading && <p className="welcome-body" role="status">Loading human verification…</p>}
-          {!siteKey && <p className="welcome-lock-error" role="alert">Human verification is unavailable on this server.</p>}
+          <div ref={container} className="welcome-agent-challenge" aria-label={t("Cloudflare human verification")} />
+          {siteKey && loading && <p className="welcome-body" role="status">{t("Loading human verification…")}</p>}
+          {!siteKey && <p className="welcome-lock-error" role="alert">{t("Human verification is unavailable on this server.")}</p>}
           {widgetError && (
             <div>
-              <p className="welcome-lock-error" role="alert">{widgetError}</p>
-              <button className="welcome-lock-forgot" type="button" onClick={() => setAttempt((value) => value + 1)}>Retry verification</button>
+              <p className="welcome-lock-error" role="alert">{t(widgetError)}</p>
+              <button className="welcome-lock-forgot" type="button" onClick={() => setAttempt((value) => value + 1)}>{t("Retry verification")}</button>
             </div>
           )}
-          {submitError && <p className="welcome-lock-error" role="alert">{submitError}</p>}
+          {submitError && <p className="welcome-lock-error" role="alert">{t(submitError)}</p>}
           <button className="welcome-lock-primary" type="submit" disabled={!token || busy}>
-            {busy ? "Signing in…" : "Sign in"}
+            {t(busy ? "Signing in…" : "Sign in")}
           </button>
         </form>
       </div>

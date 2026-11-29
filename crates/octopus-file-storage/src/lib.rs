@@ -17,14 +17,43 @@ pub fn sync_ordered(file: &File) -> io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
+        };
+        match file.sync_all() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let handle = unsafe {
+                    ReOpenFile(file.as_raw_handle(), GENERIC_WRITE,
+                        FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE, 0)
+                };
+                if handle == INVALID_HANDLE_VALUE { return Err(io::Error::last_os_error()); }
+                unsafe { File::from_raw_handle(handle) }.sync_all()
+            }
+            result => result,
+        }
+    }
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         file.sync_all()
     }
 }
 
 pub fn sync_directory_ordered(path: &Path) -> io::Result<()> {
-    sync_ordered(&File::open(path)?)
+    #[cfg(not(windows))]
+    { sync_ordered(&File::open(path)?) }
+    #[cfg(windows)]
+    {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if metadata.is_dir() {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::NotADirectory, "directory sync target is not a directory"))
+        }
+    }
 }
 
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<File> {

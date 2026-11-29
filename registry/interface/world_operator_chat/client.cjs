@@ -1,5 +1,5 @@
 const { readOperatorChatArtifacts } = require("./client/chatArtifacts.cjs");
-const { loadOperatorTaskLifecycle, submitOperatorTurn } = require("./client/operatorTurns.cjs");
+const { configureHomeModel, loadOperatorTaskLifecycle, submitOperatorTurn } = require("./client/operatorTurns.cjs");
 const { updateOperatorChatPins } = require("./client/pinnedContext.cjs");
 const { loginProviderAccount, refreshProviderModels, validateProviderAccountObservation, verifyProviderAccount } = require("./client/providerAccounts.cjs");
 const { loadStoragePublisher, publishOperatorFiles, waitForInterfaceSocket, withOperatorRunAuthoringLock, withOperatorWorkspaceTopologyLock } = require("./client/publication.cjs");
@@ -19,6 +19,7 @@ module.exports = {
   refreshProviderModels,
   releaseOperatorTaskWorkerEnvironments,
   submitOperatorTurn,
+  configureHomeModel,
   submitOperatorTurnControl,
   requestComposerPrediction: (options, request) => require("./composer-predictions.cjs").requestComposerPrediction({
     ...options, withRunLock: withOperatorRunAuthoringLock, withTopologyLock: withOperatorWorkspaceTopologyLock,

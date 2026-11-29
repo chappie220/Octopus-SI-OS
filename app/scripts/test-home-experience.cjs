@@ -422,6 +422,7 @@ test("Home sequences reply fade before the call scene and preserves drafts, repl
   const composer = props => { composerProps = props; return React.createElement("div", { "data-composer": true }, React.createElement("textarea", { value: props.text, onChange: e => props.onTextChange(e.target.value) }), React.createElement("button", { onClick: () => props.onSubmit() }, "Send Home"), React.createElement("button", { disabled: props.voiceStartDisabled, onClick: props.onVoiceStart }, "Start call")); };
   const { VoiceView } = loader({
     "../../clientActions": { subscribeClientCommands: () => noop },
+    "../../clientLanguage": { useClientText: () => (text) => text },
     "../../projectionClient": {},
     "../../projectionLive": {},
     "../../client-surfaces/ClientSurfaceRenderer": { ClientSurfaceRenderer: ({ admitted, onDismiss }) => React.createElement("section", { "data-widget": admitted.document.title }, admitted.document.title, onDismiss ? React.createElement("button", { onClick: onDismiss }, `Hide ${admitted.document.title}`) : null) },

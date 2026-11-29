@@ -79,10 +79,9 @@ pub fn ensure_bootstrap_ee_instances(
             )
         })?;
         std::fs::File::open(&staged_root)
-            .and_then(|file| file.sync_all())
+            .and_then(|file| octopus_file_storage::sync_ordered(&file))
             .map_err(|error| format!("bootstrap EE root did not sync: {error}"))?;
-        std::fs::File::open(&staging)
-            .and_then(|directory| directory.sync_all())
+        octopus_file_storage::sync_directory_ordered(&staging)
             .map_err(|error| format!("bootstrap EE staging directory did not sync: {error}"))
     })();
     if let Err(error) = staged {

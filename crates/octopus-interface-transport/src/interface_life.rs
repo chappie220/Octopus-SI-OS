@@ -3409,7 +3409,7 @@ fn spawn_process_command_life(
         )?.ok_or("interface process lost its lifetime ownership before spawn")?;
         #[cfg(unix)]
         let inherited_sockets = ctx.inherited_sockets.take();
-        let mut inherited_sockets_env = None;
+        let mut inherited_sockets_env: Option<String> = None;
         #[cfg(unix)]
         {
             command.process_group(0);

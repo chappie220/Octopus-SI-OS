@@ -57,9 +57,9 @@ rather than special-cased runtime channels.
 
 **Home is the main screen.** It is the cheapest way into the system: the last
 reply, a composer, voice mode, and widgets. Think of it as the user's control
-panel. Home has no model picker and asks nothing technical of you. It hands
-out the work: when something needs doing, Home creates the runs that appear as
-Tasks.
+panel. To switch Home's model, open **Settings → General → Home model** and
+save a model offered by its current provider. The next message uses the saved
+model. When something needs doing, Home creates the runs that appear as Tasks.
 
 The nearest parallel is ChatGPT's Dots - always-on agents you simply talk to,
 which start other agents for you. Home is what Dots would be for Codex.

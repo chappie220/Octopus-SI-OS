@@ -4,6 +4,7 @@ const { TURNSTILE_ORIGIN } = require("./turnstile.cjs");
 const { app, BrowserWindow, dialog, ipcMain, Menu, session } = require("electron");
 
 const CONNECT_CHANNEL = "octopus:connect-agent-server";
+const icon = path.join(__dirname, "../public/octopus-app-icon.png");
 let connectionWindow;
 let remoteWindow;
 
@@ -32,6 +33,7 @@ async function openAgentServer(value) {
     minHeight: 480,
     show: false,
     title: "Octopus Agent",
+    icon,
     webPreferences: { session: remoteSession, sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   const enforceOrigin = (event) => {
@@ -64,6 +66,7 @@ function showAgentServerConnection() {
     width: 480,
     height: 276,
     title: "Connect to Agent Server",
+    icon,
     resizable: false,
     show: false,
     webPreferences: {
@@ -92,6 +95,8 @@ function showAgentServerConnection() {
 }
 
 function startAgentDesktopClient(address) {
+  app.setName("Octopus");
+  if (process.platform === "win32") app.setAppUserModelId("com.octopus.desktop");
   let connecting = false;
   const open = () => {
     if (remoteWindow && !remoteWindow.isDestroyed()) {
@@ -100,6 +105,10 @@ function startAgentDesktopClient(address) {
       return;
     }
     if (connecting) return;
+    if (!address) {
+      showAgentServerConnection();
+      return;
+    }
     connecting = true;
     void openAgentServer(address).catch(async (error) => {
       showAgentServerConnection();
@@ -118,7 +127,6 @@ function startAgentDesktopClient(address) {
   app.on("activate", () => { if (!BrowserWindow.getAllWindows().length) open(); });
   app.on("window-all-closed", () => { if (!connecting && process.platform !== "darwin") app.quit(); });
   void app.whenReady().then(() => {
-    app.setName("Octopus");
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
       { label: "File", submenu: [

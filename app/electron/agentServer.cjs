@@ -31,19 +31,20 @@ const MIME_TYPES = {
   ".ttf": "font/ttf",
 };
 
-async function createAgentServer({ environment, port = DEFAULT_PORT, publicOrigin, dist = DIST }) {
+async function createAgentServer({ environment, port = DEFAULT_PORT, publicOrigin, dist = DIST,
+  administratorUsername = "", administratorSecret = "", turnstileSiteKey = "", turnstileSecret = "" }) {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error("The Agent server port must be an integer between 1 and 65535.");
   }
-  if ((process.env.OCTOPUS_CLIENT_ADMIN_SECRET ?? "").trim().length < 8) {
+  if (administratorSecret.trim().length < 8) {
     throw new Error("Set OCTOPUS_CLIENT_ADMIN_SECRET to an administrator password of at least 8 characters.");
   }
-  const administratorUsername = (process.env.OCTOPUS_CLIENT_ADMIN_USERNAME ?? "").trim();
+  administratorUsername = administratorUsername.trim();
   if (!administratorUsername || administratorUsername.length > 128) {
     throw new Error("Set OCTOPUS_CLIENT_ADMIN_USERNAME to an administrator username of at most 128 characters.");
   }
   const origin = webOrigin(publicOrigin, port);
-  const turnstile = createTurnstile(origin.hostname);
+  const turnstile = createTurnstile(origin.hostname, { siteKey: turnstileSiteKey, secret: turnstileSecret });
   const distRoot = await fs.realpath(dist).catch(() => null);
   if (!distRoot || !(await fs.stat(path.join(distRoot, "index.html")).catch(() => null))?.isFile()) {
     throw new Error("Build the WebUI first with npm --prefix app run build.");
@@ -52,7 +53,7 @@ async function createAgentServer({ environment, port = DEFAULT_PORT, publicOrigi
   const routes = [];
   const api = createClientHttpApi({
     environment,
-    agentLogin: { administratorUsername, turnstile },
+    agentLogin: { administratorUsername, administratorSecret, turnstile },
     secure: origin.protocol === "https:",
     route: (prefix, handler) => routes.push({ prefix, handler }),
   });

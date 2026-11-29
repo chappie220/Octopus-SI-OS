@@ -47,7 +47,7 @@ function handInArtifact(request) {
     );
     const connect = () => {
       let refused = false;
-      const attempt = target.kind === "unix"
+      const attempt = target.kind === "local"
         ? new WebSocket("ws://localhost/", {
           createConnection: () => net.createConnection(target.path),
           handshakeTimeout: timeoutMs,
@@ -89,7 +89,8 @@ function handInArtifact(request) {
         finish(null, verdict);
       });
       attempt.once("error", (error) => {
-        if (!settled && !opened && target.kind === "unix" && error?.code === "ECONNREFUSED" && Date.now() < refusedUntil) {
+        if (!settled && !opened && target.kind === "local" && ["ECONNREFUSED", "ENOENT", "EBUSY"].includes(error?.code)
+          && Date.now() < refusedUntil) {
           refused = true;
           retry = setTimeout(connect, REFUSED_CONNECTION_RETRY_STEP_MS);
           return;
@@ -133,11 +134,16 @@ async function captureArtifactDelivery(operation) {
 }
 
 function defaultInterfaceEndpoint(octopusHome, interfaceId) {
-  return `unix://${path.join(
+  const socket = path.join(
     absolutePath(octopusHome, "octopusHome"),
     "app-server-control",
     `${crypto.createHash("sha256").update(safeSegment(interfaceId, "interfaceId")).digest("hex").slice(0, 24)}.sock`,
-  )}`;
+  );
+  if (process.platform === "win32") {
+    const identity = socket.replace(/^\\\\\?\\/, "").replaceAll("/", "\\").toLowerCase();
+    return `pipe://\\\\.\\pipe\\octopus-interface-${crypto.createHash("sha256").update(identity).digest("hex").slice(0, 24)}`;
+  }
+  return `unix://${socket}`;
 }
 
 function normalizedEndpoint(value, octopusHome, interfaceId) {
@@ -153,7 +159,10 @@ function normalizedEndpoint(value, octopusHome, interfaceId) {
 
 function connectionTarget(endpoint) {
   if (endpoint.startsWith("unix://")) {
-    return { kind: "unix", path: absolutePath(endpoint.slice("unix://".length), "unix endpoint") };
+    return { kind: "local", path: absolutePath(endpoint.slice("unix://".length), "unix endpoint") };
+  }
+  if (process.platform === "win32" && /^pipe:\/\/\\\\\.\\pipe\\octopus-interface-[a-f0-9]{24}$/.test(endpoint)) {
+    return { kind: "local", path: endpoint.slice("pipe://".length) };
   }
   const url = new URL(endpoint);
   if (url.protocol !== "ws:" && url.protocol !== "wss:") {

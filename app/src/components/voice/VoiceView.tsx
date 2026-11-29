@@ -5,6 +5,7 @@ import "../icon-glyphs/worker";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { subscribeClientCommands } from "../../clientActions";
+import { useClientText } from "../../clientLanguage";
 import type { RuntimeTopologyState } from "../../runtimeTopology";
 import { OcLoadingText } from "../../design-system/LoadingSkeleton";
 import type { ChatRun } from "../../chatRuns";
@@ -101,6 +102,7 @@ const LAB_INSIGHTS: InsightsWidget = {
   series: [2.1, 2.4, 3.6, 3.1, 4.2, 3.8, 5.1, 6.4],
 };
 export function VoiceView({ accessProfile, activity, builtinWidgetSources, commandsActive = true, homeRunId, installedWidgetIds, installedWidgetsReady, onViewModeChange, onWidgetsOpenChange, session, surfaces, topology, widgetsOpen, workspace, viewMode }: Props) {
+  const t = useClientText();
   const storageKeys = voiceStorageKeys(accessProfile);
   const [hiddenSurfaceIds, setHiddenSurfaceIds] = useState(() => readStoredStringSet(storageKeys.hiddenSurfaces));
   useEffect(() => {
@@ -487,7 +489,7 @@ export function VoiceView({ accessProfile, activity, builtinWidgetSources, comma
   if (!callActive && homeProjectionLoading) {
     return (
       <section className="voice-view is-loading">
-        <OctopusLoadingState className="surface-content-loading-state" label="Opening Home" />
+        <OctopusLoadingState className="surface-content-loading-state" label={t("Opening Home")} />
       </section>
     );
   }
@@ -507,10 +509,10 @@ export function VoiceView({ accessProfile, activity, builtinWidgetSources, comma
         {topology.readError ? (
           <button className="voice-session-status is-error" type="button" title={topology.readError}
             disabled={topology.loading} onClick={topology.refresh}>
-            {topology.loading ? <OcLoadingText label="Loading environment" /> : "Couldn’t load environment · Retry"}
+            {topology.loading ? <OcLoadingText label={t("Loading environment")} /> : t("Couldn’t load environment · Retry")}
           </button>
         ) : !target.run && topology.loading ? (
-          <div className="voice-session-status is-pending"><OcLoadingText label="Loading environment" /></div>
+          <div className="voice-session-status is-pending"><OcLoadingText label={t("Loading environment")} /></div>
         ) : status.label ? (
           <div className={`voice-session-status is-${status.tone}`}>
             <span>{status.label}</span>
@@ -926,6 +928,7 @@ function HomeCommandDock({ awaitingClientResult, callActive, commandsActive, onV
   projectedFileSources: readonly ProjectedFileSource[];
   workspace: ChatWorkspace;
 }) {
+  const t = useClientText();
   const [deferredStopAtMs, setDeferredStopAtMs] = useState(0);
   const { interruptActiveTurn, turnOpen } = workspace;
   useEffect(() => {
@@ -982,7 +985,7 @@ function HomeCommandDock({ awaitingClientResult, callActive, commandsActive, onV
           onSubmit={workspace.submit}
           onTextChange={workspace.setText}
           onVoiceStart={onVoiceStart}
-          placeholder="Message Home"
+          placeholder={t("Message Home")}
           providerInterfaceId={workspace.providerInterfaceId}
           providerModel={workspace.providerModel}
           providerInterfaces={workspace.providerInterfaces}

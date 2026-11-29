@@ -37,6 +37,7 @@ async function mutateOctopusOsWorkspace(registryRoot, octopusHomeRoot, scope, re
     "configure_application",
     "configure_driver",
     "configure_task_application",
+    "configure_home_model",
   ].includes(action)) {
     throw new Error("Octopus OS workspace mutation action is invalid");
   }
@@ -60,6 +61,19 @@ async function mutateOctopusOsWorkspace(registryRoot, octopusHomeRoot, scope, re
       );
     }
     const snapshot = requireOctopusOsScope(scope);
+    if (action === "configure_home_model") {
+      const fields = ["action", "runId", "providerInterfaceId", "expectedModel", "providerModel", "reasoningEffort", "serviceTier"];
+      exactObjectKeys(request, fields, fields, "Home model selection");
+      if (snapshot.status !== "ready" || request.runId !== snapshot.homeRunId || typeof hooks.configureHomeModel !== "function") {
+        throw new Error("The model selection requires the current Home.");
+      }
+      const home = snapshot.clientRuns.find((run) => run.run_id === snapshot.homeRunId && run.surface_role === "home");
+      if (!home || home.provider_choice_interface !== request.providerInterfaceId) {
+        throw new Error("Choose a model offered by Home's current provider.");
+      }
+      await hooks.configureHomeModel({ ...request, chatInterfaceId: snapshot.homeInterfaceId });
+      return { action, runId: request.runId };
+    }
     if (action === "set_task_archived") {
       return setOctopusOsTaskArchived(registryRoot, octopusHomeRoot, snapshot, request, hooks);
     }

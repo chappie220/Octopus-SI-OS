@@ -60,6 +60,40 @@ the server environment and restarting `serve`. For another port use
 `./octopus serve --port 4181`. Inspect the runtime with `./octopus status`.
 [Cloudflare server-side validation](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)
 
+### Serve from Windows
+
+Use Windows x64, Node.js 24, Rust with the `x86_64-pc-windows-msvc`
+target, and Visual Studio Build Tools with the C++ workload. From a Windows
+checkout, install the Node.js dependencies and build the server:
+
+```powershell
+npm ci --prefix app
+.\octopus-windows.ps1 -Action build
+.\octopus-windows.ps1 -Action serve -Port 4180 -NoProcessSandbox -PromptForServerCredentials
+```
+
+`-PromptForServerCredentials` asks for the administrator username and password
+and the two Turnstile keys. PowerShell masks the password and secret key and
+supplies them to the launched server for that session.
+
+The launcher runs the native Rust runtime and Node.js server. Runtime
+control uses a local Windows named pipe. With `-NoProcessSandbox`, descriptor
+processes run with the Windows account's permissions. Use a regular,
+non-administrator account.
+
+For unattended startup, omit `-PromptForServerCredentials` and set the four
+server variables in the process environment or in the selected Home's `.env`.
+Restrict access to that file to its owner. The default Home is
+`$env:USERPROFILE\.octopus` unless `OCTOPUS_HOME` is set. Use `-HomePath`
+to select a separate directory.
+Open `http://127.0.0.1:4180` from Windows. Use the same `-HomePath` with
+`-Action status`, `-Action restart`, or `-Action down` to manage the runtime.
+Press Ctrl+C in the terminal running `serve` to stop the HTTP server.
+
+The Windows runtime distribution currently includes the system baseline.
+Home setup packs, model providers and room packages still need Windows
+distribution support.
+
 ## Connect from another machine
 
 The HTTP listener binds to `127.0.0.1`. For an SSH tunnel, forward the same
@@ -77,6 +111,8 @@ and API use the root of that same origin.
 
 ## Desktop client
 
+### macOS
+
 In the macOS app, choose **File → Connect to Agent Server…** and enter the
 browser URL. To launch directly into server-client mode, quit Octopus and run:
 
@@ -84,12 +120,27 @@ browser URL. To launch directly into server-client mode, quit Octopus and run:
 open -a Octopus --args --server=https://agent.example.com
 ```
 
-You can also set `OCTOPUS_AGENT_SERVER_URL` when invoking the desktop
-executable. Server-client mode uses the WebUI and its session. The local
-desktop mode still supports native workflows.
+### Windows
+
+Build the portable desktop client on Windows with Node.js 24:
+
+```powershell
+npm ci --prefix app
+npm --prefix app run package:windows
+```
+
+Open the printed `Octopus.exe` path and enter the Agent Server address. Keep
+the executable with the rest of its output directory when moving the app.
+You can also launch it directly with `--server=https://agent.example.com`.
+Use an HTTPS origin or a loopback HTTP address reached through an SSH tunnel.
+The Windows package includes Electron and uses the runtime on the server.
+
+### Connected workflows
+
+You can set `OCTOPUS_AGENT_SERVER_URL` when invoking either desktop
+executable. The connected client uses the WebUI and its session.
 
 Use the connected clients for Home and Task conversations, task history and
 live updates, and Project and Agent management. Perform provider sign-in and
 initial setup on the server. Native file attachment staging, local desktop
-and browser controls, and package installation are available through their
-existing local workflows.
+and browser controls, and package installation use the macOS local client.

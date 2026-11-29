@@ -91,6 +91,10 @@ async function readFileHashIfPresent(filePath) {
 }
 
 async function syncDirectory(directory) {
+  if (process.platform === "win32") {
+    if (!(await fs.lstat(directory)).isDirectory()) throw new Error(`Not a directory: ${directory}`);
+    return;
+  }
   const handle = await fs.open(directory, "r");
   try {
     await handle.sync();

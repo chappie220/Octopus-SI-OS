@@ -24,6 +24,12 @@ async function buildCli({ runtime = false, target = null } = {}) {
     logLevel: "warning",
   });
   if (runtime) {
+    if (cli.platform === "win32") {
+      const repoRoot = path.dirname(appRoot);
+      run("cargo", ["build", "--locked", "--release", "--jobs", "2", "-p", "octopus-app", "--bin", "octopus"], repoRoot);
+      require("./package-native-windows.cjs").packageNativeWindowsRuntime(appRoot, path.join(outdir, "runtime"));
+      return outdir;
+    }
     const repoRoot = path.dirname(appRoot);
     const registry = path.join(repoRoot, "registry");
     const packager = require("./runtime-package.cjs").createRuntimePackager({ repoRoot, appRoot, outputRoot: path.join(outdir, "runtime"), platform: cli.platform });

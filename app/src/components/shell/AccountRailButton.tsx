@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { OcMenuItem } from "../../design-system/components";
 import { OcDropdown } from "../../design-system/OcDropdown";
+import { useClientText } from "../../clientLanguage";
 import { formatKeyboardShortcuts, useKeyboardShortcuts } from "../../keyboardShortcuts";
 import type { RuntimeHostView } from "../../runtimeHost";
 import { MessageTooltip } from "../chat/MessageTooltip";
@@ -16,6 +17,7 @@ export function AccountRailButton({ accessProfile, runtimeHost, onLogOut, onOpen
   onLogOut: () => void;
   onOpenSettings: (section?: string) => void;
 }) {
+  const t = useClientText();
   const shortcuts = useKeyboardShortcuts(accessProfile);
   const state = useChatgptAccount(accessProfile === "live");
   const { account } = state;
@@ -61,7 +63,7 @@ export function AccountRailButton({ accessProfile, runtimeHost, onLogOut, onOpen
 
   return (
     <div className="navigation-rail-account">
-      <MessageTooltip label="Account" side="right" delayMs={300} disabled={open}>
+      <MessageTooltip label={t("Account")} side="right" delayMs={300} disabled={open}>
         <button
           aria-expanded={open}
           aria-haspopup="menu"
@@ -97,11 +99,11 @@ export function AccountRailButton({ accessProfile, runtimeHost, onLogOut, onOpen
           onClick={() => { if (workspace.accountId !== session.selectedWorkspaceId) void switchWorkspace(session.sessionId, workspace.accountId); }} />) : null}
         {accessProfile === "live" && account?.signedIn ? <OcMenuItem disabled={accountBusy} label="Add account" leadingIcon="plus" onClick={addAccount} role="menuitem" /> : null}
         <div className="account-menu-separator" role="separator" />
-        <OcMenuItem label="Settings" leadingIcon="settings" onClick={() => openSettings()} role="menuitem" trailing={settingsShortcut ? <span className="text-xs text-token-description-foreground">{settingsShortcut}</span> : undefined} />
-        {accessProfile === "live" && account?.signedIn ? <OcMenuItem label="Usage" leadingIcon="usage" onClick={() => openSettings("account")} role="menuitem"
+        <OcMenuItem label={t("Settings")} leadingIcon="settings" onClick={() => openSettings()} role="menuitem" trailing={settingsShortcut ? <span className="text-xs text-token-description-foreground">{settingsShortcut}</span> : undefined} />
+        {accessProfile === "live" && account?.signedIn ? <OcMenuItem label={t("Usage")} leadingIcon="usage" onClick={() => openSettings("account")} role="menuitem"
           trailing={usageWindow ? <span className="whitespace-nowrap text-token-description-foreground">{accountRemainingLabel(usageWindow.remaining)}</span> : undefined} /> : null}
         <div className="account-menu-separator" role="separator" />
-        <OcMenuItem label="Lock Octopus" leadingIcon="logOut" onClick={onLogOut} role="menuitem" />
+        <OcMenuItem label={t("Lock Octopus")} leadingIcon="logOut" onClick={onLogOut} role="menuitem" />
       </OcDropdown>
     </div>
   );

@@ -162,13 +162,13 @@ async function main(argv = process.argv.slice(2), io = process) {
       if (words.length) throw new Error("serve does not accept positional arguments. See --help.");
       const { createAgentServer } = require("../electron/agentServer.cjs");
       const { openSqliteLogStore } = require("../electron/sqliteLogStore.cjs");
-      const { ingestRuntimeLogIntoSqlite } = require("./environment.cjs");
+      const { agentServerConfiguration, ingestRuntimeLogIntoSqlite } = require("./environment.cjs");
       let logStore = null;
       try { logStore = openSqliteLogStore(environment.home); } catch {}
       const server = await createAgentServer({
         environment,
         port: flags.port === undefined ? undefined : Number(flags.port),
-        publicOrigin: process.env.OCTOPUS_AGENT_PUBLIC_ORIGIN,
+        ...agentServerConfiguration(environment),
       });
       if (require.main === module) {
         delete process.env.OCTOPUS_TURNSTILE_SECRET_KEY;

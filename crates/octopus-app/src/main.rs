@@ -95,19 +95,14 @@ fn octopus_home_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("OCTOPUS_HOME") {
         return PathBuf::from(home);
     }
-    std::env::var_os("HOME")
+    let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(home_variable)
         .map(|h| PathBuf::from(h).join(".octopus"))
         .unwrap_or_else(|| PathBuf::from(".octopus"))
 }
 
 fn spine_durable_root() -> PathBuf {
-    if let Some(home) = std::env::var_os("OCTOPUS_HOME") {
-        return PathBuf::from(home).join("ledger");
-    }
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".octopus"))
-        .unwrap_or_else(|| PathBuf::from(".octopus"))
-        .join("ledger")
+    octopus_home_dir().join("ledger")
 }
 
 async fn forward_interface_activation_arrivals(
@@ -249,7 +244,8 @@ fn start_again(executable: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(unix))]
 fn start_again() -> Result<(), Box<dyn std::error::Error>> {
-    Err("restarting the runtime in place requires Unix process replacement".into())
+    std::process::Command::new(std::env::current_exe()?).arg("up").spawn()?;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -446,6 +442,9 @@ async fn up(restart: Arc<std::sync::atomic::AtomicBool>) -> Result<(), Box<dyn s
     let mut boot = boot_report::BootReport::new();
     boot.banner("octopus");
     boot.stage("home", octopus_home.display());
+    if cfg!(windows) && std::env::var_os("OCTOPUS_WINDOWS_UNSANDBOXED").is_some_and(|value| value == "1") {
+        boot.stage("processes", "Windows process sandbox disabled");
+    }
     let cancel = CancellationToken::new();
     let cancel_for_signal = cancel.clone();
     let shutdown = shutdown_signal().map_err(|error| {
@@ -458,6 +457,8 @@ async fn up(restart: Arc<std::sync::atomic::AtomicBool>) -> Result<(), Box<dyn s
         }
     });
     let mut runtime_instance = runtime_instance::RuntimeInstance::acquire(&octopus_home)?;
+    #[cfg(windows)]
+    let octopus_home = std::fs::canonicalize(octopus_home)?;
     survive_terminal_hangup(&octopus_home.join("state").join("runtime-instance").join("output.log"))?;
     let runtime_control = runtime_control::RuntimeControl::bind(&octopus_home)?;
     let interface_failure_status = runtime_control.interface_failures();
