@@ -85,17 +85,17 @@ test("a package tree is copied without clone support, keeping modes, times and l
 
     const plan = planTree(source, destination, options);
     assert.deepEqual(plan.map((entry) => [entry.type, path.relative(destination, entry.destination)]).sort(),
-      [["directory", ""], ["directory", "bin"], ["file", "bin/tool"], ["file", "data.json"], ["symlink", "relative-link"]]);
+      [["directory", ""], ["directory", "bin"], ["file", path.join("bin", "tool")], ["file", "data.json"], ["symlink", "relative-link"]]);
     assert.throws(() => planTree(source, destination, {}), /Recursive copy is required/);
 
     copyTree(source, destination, options, "linux");
     assert.equal(fs.readFileSync(path.join(destination, "bin", "tool"), "utf8"), "executable");
-    assert.equal(fs.statSync(path.join(destination, "bin", "tool")).mode & 0o777, 0o755);
-    assert.equal(fs.statSync(path.join(destination, "bin")).mode & 0o777, 0o750);
-    assert.equal(fs.statSync(path.join(destination, "data.json")).mode & 0o777, 0o640);
+    for (const relative of [path.join("bin", "tool"), "bin", "data.json"]) {
+      assert.equal(fs.statSync(path.join(destination, relative)).mode & 0o777, fs.statSync(path.join(source, relative)).mode & 0o777);
+    }
     assert.equal(fs.statSync(path.join(destination, "data.json")).mtimeMs, old.getTime());
     assert.notEqual(fs.statSync(path.join(destination, "data.json")).ino, fs.statSync(path.join(source, "data.json")).ino);
-    assert.equal(fs.readlinkSync(path.join(destination, "relative-link")), "bin/tool");
+    assert.equal(fs.readlinkSync(path.join(destination, "relative-link")), fs.readlinkSync(path.join(source, "relative-link")));
     assert.equal(fs.existsSync(path.join(destination, "skipped")), false);
 
     const resolved = path.join(root, "resolved");

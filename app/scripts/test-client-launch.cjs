@@ -87,7 +87,8 @@ test("the window shows the bundled octopus logo before the client script runs", 
   const page = new JSDOM(fs.readFileSync(path.join(appRoot, "index.html"), "utf8")).window.document;
   const loader = page.querySelector("#root > .startup-loader");
   assert.ok(loader);
-  assert.equal(loader.getAttribute("aria-hidden"), "true");
+  assert.equal(loader.getAttribute("aria-hidden"), null);
+  assert.equal(loader.querySelector('[role="status"]').hidden, true);
   const logo = loader.querySelector("img.startup-loader__base");
   assert.deepEqual([logo.getAttribute("src"), logo.getAttribute("alt")], ["./octopus-logo.png", ""]);
   assert.ok(fs.existsSync(path.join(appRoot, "public", "octopus-logo.png")));
