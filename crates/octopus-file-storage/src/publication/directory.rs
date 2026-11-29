@@ -18,6 +18,8 @@ struct SettledDigestKey {
     mode: u32,
     mtime_secs: u64,
     mtime_nanos: u32,
+    ctime_secs: i64,
+    ctime_nanos: i64,
     algorithm: u8,
 }
 
@@ -36,6 +38,13 @@ fn settled_digest_key(metadata: &Metadata, algorithm: DigestAlgorithm) -> Option
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let changed = UNIX_EPOCH.checked_add(Duration::new(
+            metadata.ctime().try_into().ok()?,
+            metadata.ctime_nsec().try_into().ok()?,
+        ))?;
+        if SystemTime::now().duration_since(changed).ok()? < SETTLED_DIGEST_MIN_AGE {
+            return None;
+        }
         Some(SettledDigestKey {
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -43,6 +52,8 @@ fn settled_digest_key(metadata: &Metadata, algorithm: DigestAlgorithm) -> Option
             mode: mode(metadata),
             mtime_secs: mtime.as_secs(),
             mtime_nanos: mtime.subsec_nanos(),
+            ctime_secs: metadata.ctime(),
+            ctime_nanos: metadata.ctime_nsec(),
             algorithm: match algorithm {
                 DigestAlgorithm::Sha256 => 1,
                 DigestAlgorithm::Blake3 => 2,

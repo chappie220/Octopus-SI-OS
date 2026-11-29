@@ -200,7 +200,7 @@ test("indexed ledger projection serves marks, artifacts, labels, snapshot, topol
   }
 });
 
-test("older verified outcomes remain visible after the recent mark window fills", async (t) => {
+test("older admitted and failed outcomes survive the recent movement windows", async (t) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-mark-window-")));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const durableRoot = path.join(root, "ledger");
@@ -209,12 +209,18 @@ test("older verified outcomes remain visible after the recent mark window fills"
   const artifact = { id: `tool.call:${"aa".repeat(32)}`, content: hash };
   let offset = 0;
   const lines = [];
-  const entries = Array.from({ length: 4_100 }, (_, seq) => {
-    const mark = `check.${seq}`;
+  const failures = 2_050;
+  const entries = Array.from({ length: failures + 4_100 }, (_, seq) => {
+    const failed = seq < failures;
+    const mark = failed ? (seq === 1 ? "check.0" : `failure.${seq}`) : `check.${seq - failures}`;
     const row = {
       seq, lamport: seq + 1, recorded_at_unix_ms: 1000 + seq, trace: "trace-1",
-      kind: { MarkOutcomeAdmitted: mark }, from: { Interface: "chat_iface" }, to: { Interface: "worker-1" },
-      artifact, invocation_metadata: { name: mark, run: "run-1", run_epoch: 1, class: "success", evidence: artifact, subject: "cp-1", verifier: "v1", verifier_package: null, details: {} },
+      kind: failed ? "VerificationFailed" : { MarkOutcomeAdmitted: mark },
+      from: { Interface: "chat_iface" }, to: { Interface: "worker-1" }, artifact,
+      invocation_metadata: failed ? {
+        runtime: { run: "run-1", ee: "ee-1", worker: "worker-1", checkpoint: "cp-1", interface: "chat_iface", epoch: 1 },
+        verification_failure: { error: "verifier_rejected", mark, run: "run-1", checkpoint: "cp-1" },
+      } : { name: mark, run: "run-1", run_epoch: 1, class: "success", evidence: artifact, subject: "cp-1", verifier: "v1", verifier_package: null, details: {} },
     };
     const line = `${JSON.stringify(row)}\n`;
     const startOffset = offset;
@@ -229,6 +235,56 @@ test("older verified outcomes remain visible after the recent mark window fills"
     const outcomes = await store.readIndexedOutcomeIndex({ durableRoot });
     assert.equal(outcomes.get("run-1\0check.0"), "closed");
     assert.equal(outcomes.get("run-1\0check.4099"), "closed");
+    assert.equal(outcomes.get("run-1\0failure.0"), "failed");
+    assert.equal(outcomes.get("run-1\0failure.2049"), "failed");
+  } finally {
+    store.close();
+  }
+});
+
+test("event sources summarize the latest deliveries after more than 10,000 indexed movements", async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-event-window-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const durableRoot = path.join(root, "ledger");
+  await fs.mkdir(durableRoot);
+  const interfaceId = "world_event_fixture";
+  const label = "sensor.event";
+  const runId = "run-event";
+  const lastSeq = 10_005;
+  const lines = [];
+  let offset = 0;
+  const entries = Array.from({ length: lastSeq + 1 }, (_, seq) => {
+    const hex = seq.toString(16).padStart(64, "0");
+    const row = {
+      seq, lamport: seq + 1, recorded_at_unix_ms: 1000 + seq, trace: "trace-1",
+      kind: "InterfaceArrival", from: { Interface: interfaceId }, to: { Interface: "worker-1" },
+      artifact: { id: `${label}:${hex}`, content: [...Buffer.from(hex, "hex")] },
+      invocation_metadata: { runtime: { run: runId, ee: "ee-1", worker: "worker-1", checkpoint: "cp-1", interface: interfaceId, epoch: 1 } },
+    };
+    const line = `${JSON.stringify(row)}\n`;
+    const startOffset = offset;
+    offset += Buffer.byteLength(line);
+    lines.push(line);
+    return { row, startOffset, endOffset: offset };
+  });
+  await fs.writeFile(path.join(durableRoot, "movements.jsonl"), lines.join(""));
+  createLedgerIndex(path.join(durableRoot, "ledger-index.sqlite"), entries, offset);
+  const store = createProjectionContext({ resolveRepoRoot: () => root, octopusHome: () => root });
+  store.operatorOsScope = () => ({ client_runs: [] });
+  store.operatorChatRunIndex = async () => [];
+  store.resolveLedgerArtifactPayload = async () => null;
+  const projection = {
+    durableRoot, octopusHome: root, structureMemo: new Map(),
+    runRecords: [{ run_id: runId, checkpoints: [{ status: "projected", interface: interfaceId }] }],
+    descriptors: { interface: [{ id: interfaceId, interface_type: "world", role: "sensor", direction: "inbound" }] },
+  };
+  try {
+    const [source] = await store.scheduledInterfaceRows(projection);
+    assert.equal(source.last_movement_seq, lastSeq);
+    assert.equal(source.last_run_at_ms, 1000 + lastSeq);
+    assert.deepEqual(source.deliveries.map((row) => row.seq), Array.from({ length: 8 }, (_, index) => lastSeq - index));
+    const page = await store.interfaceArtifactPayloadRows(projection, { interface_id: interfaceId, labels: [label], limit: 2 });
+    assert.deepEqual(page.map((row) => row.seq), [0, 1]);
   } finally {
     store.close();
   }

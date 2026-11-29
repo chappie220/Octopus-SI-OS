@@ -38,8 +38,6 @@ pub const INTERFACE_INPUT_LABEL: &str = "interface.input";
 
 const INTERFACE_ARTIFACT_OUTPUT_LABEL: &str = "interface.artifact.output";
 const TOOL_CALL_LABEL: &str = "tool.call";
-const TELEGRAM_RECEIPT_PREFIX: &str = "telegram-reply-";
-const TELEGRAM_RECEIPT_TEXT: &str = "Telegram reply sent.";
 
 const CONTEXT_REFERENCE_LABEL: &str = "context.reference";
 const TURN_ERROR_LABEL: &str = "turn.error";
@@ -1667,17 +1665,6 @@ fn provider_turn_message(
         )
     })?;
     let representative = &artifacts[representative_index].value;
-    // Older local Telegram receipts were stored before they carried replay context.
-    if group.calls.is_empty() && group.output_index == Some(representative_index)
-        && representative.get("provider_context").is_none()
-        && representative.get("provider_message_id").and_then(Value::as_str)
-            .and_then(|id| id.strip_prefix(TELEGRAM_RECEIPT_PREFIX))
-            .is_some_and(|id| !id.is_empty())
-        && representative.get("content").and_then(Value::as_str) == Some(TELEGRAM_RECEIPT_TEXT)
-        && representative.get("text").and_then(Value::as_str) == Some(TELEGRAM_RECEIPT_TEXT)
-    {
-        return Ok(json!({"role": "assistant", "content": TELEGRAM_RECEIPT_TEXT}));
-    }
     let provider_context = representative
         .get("provider_context")
         .and_then(Value::as_object)
@@ -2809,43 +2796,36 @@ mod tests {
     }
 
     #[test]
-    fn legacy_telegram_receipt_replays_as_text_without_tool_calls() {
+    fn operation_receipt_without_replay_context_fails_closed() {
         let driver = WorldProviderInterfaceDriver::from_descriptor(
             &descriptor("text-model", true, &["text"]),
         ).unwrap();
         let prompt = json!({"prompt": "NEXT"});
-        let mut envelope = input(prompt.clone());
-        let receipt = json!({
-            "label": INTERFACE_ARTIFACT_OUTPUT_LABEL,
-            "content": TELEGRAM_RECEIPT_TEXT,
-            "text": TELEGRAM_RECEIPT_TEXT,
-            "provider_message_id": "telegram-reply-test",
-        });
-        bind_json(&mut envelope, "interface.artifact.output:telegram", receipt.clone());
-        let MessageAssembly::Ready(messages) = assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
-        ).unwrap() else {
-            panic!("legacy receipt must not block a new turn");
-        };
-        assert_eq!(messages[1], json!({"role": "assistant", "content": TELEGRAM_RECEIPT_TEXT}));
-        let mut unrelated = receipt.clone();
-        unrelated["provider_message_id"] = json!("ordinary-message");
-        let mut envelope = input(prompt.clone());
-        bind_json(&mut envelope, "interface.artifact.output:ordinary", unrelated);
-        assert!(assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
-        ).is_err());
+        for message_id in ["telegram-reply-test", "ordinary-message"] {
+            let mut envelope = input(prompt.clone());
+            bind_json(&mut envelope, "interface.artifact.output:receipt", json!({
+                "label": INTERFACE_ARTIFACT_OUTPUT_LABEL,
+                "content": "Telegram reply sent.",
+                "text": "Telegram reply sent.",
+                "provider_message_id": message_id,
+            }));
+            assert!(matches!(assemble_messages(
+                &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
+            ), Err(ProviderDriverError::Protocol(error)) if error.code == "provider_replay_context_missing"));
+        }
     }
 
     #[test]
     fn operation_receipt_finishes_locally() {
-        let root = std::env::temp_dir().join(format!("octopus-telegram-receipt-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("octopus-operation-receipt-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let result = json!({"label": "test.operation.result", "operation": "test.send",
             "correlation_id": "test", "ok": true, "result": {"message_ids": [1]}});
         let output = operation_receipt(&root, "test.send", &result).unwrap();
         assert_eq!(output.len(), 1);
         assert_eq!(output[0].artifact.read_manifest().unwrap().label, INTERFACE_ARTIFACT_OUTPUT_LABEL);
+        let receipt: Value = serde_json::from_slice(&output[0].artifact.read_payload_bytes().unwrap()).unwrap();
+        assert_eq!(receipt["provider_context"], json!({"content": "Operation completed: test.send.", "replay": {}}));
         let mut failure = result;
         failure["ok"] = json!(false);
         assert!(operation_receipt(&root, "test.send", &failure).is_err());

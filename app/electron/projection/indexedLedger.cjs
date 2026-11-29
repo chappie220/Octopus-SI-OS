@@ -134,9 +134,7 @@ function indexedLedgerProjection(store) {
     `).all(watermark, watermark).map((row) => stringValue(row.value)).filter(Boolean);
   }
 
-  async function readIndexedRawMovementsByOffsets(ledgerPath, offsetRows) {
-    if (offsetRows.length === 0) return [];
-    const results = [];
+  async function* readIndexedRawMovementsByOffsets(ledgerPath, offsetRows) {
     const handle = await fs.open(ledgerPath, "r");
     try {
       for (const row of offsetRows) {
@@ -156,13 +154,12 @@ function indexedLedgerProjection(store) {
         const trimmed = buffer.toString("utf8").trim();
         if (!trimmed) continue;
         try {
-          results.push(JSON.parse(trimmed));
+          yield JSON.parse(trimmed);
         } catch {}
       }
     } finally {
       await handle.close();
     }
-    return results;
   }
 
   function accumulateArtifactRow(ledgerArtifacts, row) {
@@ -489,17 +486,14 @@ function indexedLedgerProjection(store) {
         }
 
         const failedOffsets = index.database.prepare(
-          "SELECT start_offset, end_offset FROM movements WHERE kind = 'VerificationFailed' AND seq < ? ORDER BY seq DESC LIMIT 2048",
-        ).all(index.watermark).reverse();
-        if (failedOffsets.length > 0) {
-          const failedMovements = await readIndexedRawMovementsByOffsets(index.ledgerPath, failedOffsets);
-          for (const row of failedMovements) {
-            const runId = movementRunId(row);
-            const markId = stringValue(objectOrEmpty(objectOrEmpty(row.invocation_metadata).verification_failure).mark);
-            if (!runId || !markId) continue;
-            const key = `${runId}\u0000${markId}`;
-            if (state.outcomes.get(key) !== "closed") state.outcomes.set(key, "failed");
-          }
+          "SELECT start_offset, end_offset FROM movements WHERE kind = 'VerificationFailed' AND seq < ? ORDER BY seq ASC",
+        ).iterate(index.watermark);
+        for await (const row of readIndexedRawMovementsByOffsets(index.ledgerPath, failedOffsets)) {
+          const runId = movementRunId(row);
+          const markId = stringValue(objectOrEmpty(objectOrEmpty(row.invocation_metadata).verification_failure).mark);
+          if (!runId || !markId) continue;
+          const key = `${runId}\u0000${markId}`;
+          if (state.outcomes.get(key) !== "closed") state.outcomes.set(key, "failed");
         }
 
         const distinctRuns = looseDistinctColumnValues(index.database, "runtime_run", index.watermark).slice(0, 1024);
@@ -512,8 +506,7 @@ function indexedLedgerProjection(store) {
             const match = firstRowStmt.get(runId, index.watermark);
             if (match) offsetRows.push(match);
           }
-          const rawMovements = await readIndexedRawMovementsByOffsets(index.ledgerPath, offsetRows);
-          for (const row of rawMovements) {
+          for await (const row of readIndexedRawMovementsByOffsets(index.ledgerPath, offsetRows)) {
             const runtime = objectOrEmpty(objectOrEmpty(row.invocation_metadata).runtime);
             const runId = stringValue(runtime.run);
             const eeId = stringValue(runtime.ee);

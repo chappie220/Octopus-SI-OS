@@ -306,6 +306,30 @@ fn directory_move(source: &Path, destination: &Path) -> DirectoryMove {
     DirectoryMove { source: source.into(), destination: destination.into(), expected: snapshot_directory(source, DigestAlgorithm::Sha256).unwrap() }
 }
 
+#[cfg(unix)]
+#[test]
+fn directory_publication_rejects_rewrites_with_restored_mtime() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temporary.path()).unwrap();
+    let source = root.join("source");
+    let destination = root.join("destination");
+    std::fs::create_dir(&source).unwrap();
+    let path = source.join("file");
+    std::fs::write(&path, b"AAAA").unwrap();
+    std::thread::sleep(Duration::from_millis(2100));
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let movement = directory_move(&source, &destination);
+
+    std::fs::write(&path, b"BBBB").unwrap();
+    File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+    let rewritten = snapshot_directory(&source, DigestAlgorithm::Sha256).unwrap();
+    assert_ne!(rewritten.entries[0].digest, movement.expected.entries[0].digest);
+    let refused = publish_directory_moves("restored-mtime", &[movement]).unwrap();
+    assert_eq!(refused.receipts[0].outcome, PublicationOutcome::NotApplied);
+    assert_eq!(std::fs::read(&path).unwrap(), b"BBBB");
+    assert!(!destination.exists());
+}
+
 #[test]
 fn directory_publication_waits_for_child_writer_and_admission_ownership() {
     for writer in [false, true] {

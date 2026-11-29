@@ -178,7 +178,7 @@ function interfaceArtifactsProjection(store) {
     labels,
     afterSeq,
     outboundRecipientOnly = false,
-    options = {},
+    options,
   ) {
     const index = await openValidatedLedgerIndex(projection);
     if (!index) return null;
@@ -210,10 +210,11 @@ function interfaceArtifactsProjection(store) {
         )`);
         values.push(interfaceId, interfaceId, interfaceId);
       }
-      const newest = options.newest === true;
-      const requestedLimit = options.limit !== undefined ? numberValue(options.limit, 2_000) : 2_500;
-      const sqlLimit = Math.min(10_000, Math.max(256, requestedLimit * 4));
-      values.push(sqlLimit);
+      const newest = options?.newest === true;
+      if (options) {
+        const requestedLimit = options.limit !== undefined ? numberValue(options.limit, 2_000) : 2_500;
+        values.push(Math.min(10_000, Math.max(256, requestedLimit * 4)));
+      }
       const indexedRows = index.database.prepare(
         `SELECT
            seq, lamport, recorded_at_unix_ms, trace, kind, mark,
@@ -223,7 +224,7 @@ function interfaceArtifactsProjection(store) {
          FROM movements
          WHERE ${predicates.join("\nAND ")}
          ORDER BY seq ${newest ? "DESC" : "ASC"}
-         LIMIT ?`,
+         ${options ? "LIMIT ?" : ""}`,
       ).all(...values).map((row) => normalizeIndexedProjectionMovement(row, index.ledgerPath));
       const tail = await readInterfaceArtifactLedgerTail(
         index.ledgerPath,
