@@ -655,12 +655,16 @@ function parseHeldRetirementProof(value, ctx) {
 async function normalizeRoots(options) {
   const octopusHomeRoot = await realPlainDirectory(requiredAbsolutePath(options?.octopusHomeRoot, "octopusHomeRoot"), "Octopus home");
   const registryRoot = await realPlainDirectory(requiredAbsolutePath(options?.registryRoot, "registryRoot"), "Active Registry");
+  return { ...workspacePaths(octopusHomeRoot, registryRoot),
+    publishFiles: options?.publishFiles ?? options?.publication?.publishFiles,
+    publication: options?.publication };
+}
+
+function workspacePaths(octopusHomeRoot, registryRoot) {
   const stateRoot = path.join(octopusHomeRoot, "client-state", "workspace");
   return {
     octopusHomeRoot,
     registryRoot,
-    publishFiles: options?.publishFiles ?? options?.publication?.publishFiles,
-    publication: options?.publication,
     eeInstancesRoot: path.join(octopusHomeRoot, "state", "ee_instances"),
     runsRoot: path.join(octopusHomeRoot, "state", "runs"),
     interfaceRoot: path.join(registryRoot, "interface"),
@@ -3099,18 +3103,31 @@ function parseDirectoryCleanupPlan(roots, value) {
     || journal.phase !== "cleaned" || journal.removals.some(removal => !removal.publication?.reclaimed)) {
     throw new Error("Workspace directory cleanup lacks its completed typed journal");
   }
+  const publication = parseDirectoryPlan(plan.publication);
+  const move = publication.moves[0];
+  if (!publication.operation_id.startsWith(`${operationId}:cleanup:`) || !move) {
+    throw new Error("Workspace directory cleanup movement differs from its exact transaction");
+  }
+  const originalTransactions = path.dirname(move.source);
+  if (originalTransactions !== roots.transactionsRoot) {
+    if (!publication.reclaimed) {
+      throw new Error(`Workspace cleanup '${operationId}' is unfinished at '${originalTransactions}'. Recover it at its original Home path before moving the Home.`);
+    }
+    const originalHome = path.resolve(originalTransactions, "..", "..", "..");
+    const originalRegistry = pathInside(roots.octopusHomeRoot, roots.registryRoot)
+      ? path.join(originalHome, path.relative(roots.octopusHomeRoot, roots.registryRoot)) : roots.registryRoot;
+    roots = workspacePaths(originalHome, originalRegistry);
+  }
+  if (move.source !== path.join(roots.transactionsRoot, operationId)
+    || move.destination !== path.join(roots.transactionsRoot, `.cleanup-${operationId}`)) {
+    throw new Error("Workspace directory cleanup movement differs from its exact transaction");
+  }
   for (const write of journal.writes) allowedDestinationRoot(roots, write.destination);
   for (const removal of journal.removals) allowedDestinationRoot(roots, removal.destination);
   for (const removal of journal.removals) {
     if (removal.publication.moves[0]?.destination !== path.join(roots.transactionsRoot, operationId, removal.tombstone)) {
       throw new Error("Workspace cleanup changed its original tombstone coordinate");
     }
-  }
-  const publication = parseDirectoryPlan(plan.publication);
-  if (!publication.operation_id.startsWith(`${operationId}:cleanup:`) || publication.moves.length !== 1
-    || publication.moves[0].source !== path.join(roots.transactionsRoot, operationId)
-    || publication.moves[0].destination !== path.join(roots.transactionsRoot, `.cleanup-${operationId}`)) {
-    throw new Error("Workspace directory cleanup movement differs from its exact transaction");
   }
   const ctx = plan.retirement_context;
   if (journal.retirement) {
@@ -3140,7 +3157,9 @@ function parseDirectoryCleanupPlan(roots, value) {
 async function resumeDirectoryCleanup(roots, plan, retirementBarrier, held) {
   const publication = plan.publication, move = publication.moves[0];
   if (publication.reclaimed) {
-    if (await pathExists(move.source) || await pathExists(move.destination)) throw new Error("Reclaimed workspace transaction was restored");
+    const transaction = path.join(roots.transactionsRoot, plan.operation_id);
+    const cleanup = path.join(roots.transactionsRoot, `.cleanup-${plan.operation_id}`);
+    if (await pathExists(transaction) || await pathExists(cleanup)) throw new Error("Reclaimed workspace transaction was restored");
     return;
   }
   const receipt = await readClientAuthoringReceipt(roots, plan.operation_id);

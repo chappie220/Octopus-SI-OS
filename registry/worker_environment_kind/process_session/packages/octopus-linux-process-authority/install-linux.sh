@@ -14,6 +14,26 @@ case "$authority_binary" in
 esac
 test -f "$authority_binary"
 test -x "$authority_binary"
+if command -v readelf >/dev/null 2>&1; then
+    if ! program_headers=$(LC_ALL=C readelf -lW "$authority_binary"); then
+        printf '%s\n' 'The process authority binary must be a Linux ELF executable.' >&2
+        exit 1
+    fi
+    interpreter=$(printf '%s\n' "$program_headers" | sed -n 's/.*Requesting program interpreter: \([^]]*\)\].*/\1/p')
+    if [ -n "$interpreter" ]; then
+        case "$interpreter" in
+            */ld-musl-*.so.1) ;;
+            *) if [ -f /etc/alpine-release ]; then
+                   printf 'Alpine needs the musl build of Octopus process authority. This binary requires %s.\n' "$interpreter" >&2
+                   exit 1
+               fi ;;
+        esac
+        if [ ! -x "$interpreter" ]; then
+            printf 'Octopus process authority requires the missing Linux loader %s. Use an Octopus build for this host.\n' "$interpreter" >&2
+            exit 1
+        fi
+    fi
+fi
 case "$operator_user" in
     ''|-*) printf '%s\n' 'The operator must be an ordinary Unix login.' >&2; exit 2 ;;
 esac
