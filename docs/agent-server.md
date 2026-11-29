@@ -69,23 +69,26 @@ checkout, install the Node.js dependencies and build the server:
 ```powershell
 npm ci --prefix app
 .\octopus-windows.ps1 -Action build
-.\octopus-windows.ps1 -Action serve -Port 4180 -NoProcessSandbox -PromptForServerCredentials
+.\octopus-windows.ps1 setup
+.\octopus-windows.ps1 -Action serve -Port 4180 -NoProcessSandbox
 ```
 
-`-PromptForServerCredentials` asks for the administrator username and password
-and the two Turnstile keys. PowerShell masks the password and secret key and
-supplies them to the launched server for that session.
+`setup` saves Agent server login settings for the selected Home. PowerShell
+masks the password and Turnstile secret key and encrypts both for the current
+Windows account on this computer. Run `setup` again to replace the settings.
+To enter credentials for a single launch, pass `-PromptForServerCredentials`
+to `serve`.
 
 The launcher runs the native Rust runtime and Node.js server. Runtime
 control uses a local Windows named pipe. With `-NoProcessSandbox`, descriptor
 processes run with the Windows account's permissions. Use a regular,
 non-administrator account.
 
-For unattended startup, omit `-PromptForServerCredentials` and set the four
-server variables in the process environment or in the selected Home's `.env`.
-Restrict access to that file to its owner. The default Home is
-`$env:USERPROFILE\.octopus` unless `OCTOPUS_HOME` is set. Use `-HomePath`
-to select a separate directory.
+For unattended startup, `serve` reads the saved credentials automatically.
+Server variables use the process environment first, then saved settings,
+then the selected Home's `.env`. Restrict access to `.env` to its owner.
+The default Home is `$env:USERPROFILE\.octopus` unless `OCTOPUS_HOME` is set.
+Use the same `-HomePath` for setup and serve if you select a separate directory.
 Open `http://127.0.0.1:4180` from Windows. Use the same `-HomePath` with
 `-Action status`, `-Action restart`, or `-Action down` to manage the runtime.
 Press Ctrl+C in the terminal running `serve` to stop the HTTP server.
