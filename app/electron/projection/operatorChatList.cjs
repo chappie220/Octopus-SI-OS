@@ -210,7 +210,10 @@ function operatorChatListProjection(store) {
       const direct = outbound.filter((row) => outputLabels.has(ledgerArtifactLabel(row)));
       const inbound = entry.inbound.filter((row) => row.kind === "InterfaceArrival" && movementBoundaryInterface(row, "from") === entry.chatInterfaceId && responseLabels.has(ledgerArtifactLabel(row)));
       if (direct.length + inbound.length > 50_000) throw new Error(`Activity exceeds the 50000-receipt read boundary: ${chat.run_id}`);
-      const payloads = await store.resolveLedgerArtifactPayloads([...direct, ...inbound], true, { projection: protocol.artifactReadProjection });
+      const payloads = await store.resolveLedgerArtifactPayloads([...direct, ...inbound], true, {
+        projection: protocol.artifactReadProjection,
+        verifyCachedFiles: true,
+      });
       const deliveries = direct.filter((row) => ledgerArtifactLabel(row) === protocol.terminalOutputLabel).map((row) => ({
           artifact_id: ledgerArtifactId(row), seq: row.seq,
           movement_id: `${path.basename(stringValue(row.source_file) || "ledger", ".jsonl")}:${numberValue(row.source_line, 0)}`,
@@ -230,7 +233,7 @@ function operatorChatListProjection(store) {
         const after = Math.min(...pending.map((row) => row.seq));
         const streams = outbound.filter((row) => ledgerArtifactLabel(row) === "turn.stream" && row.seq > after);
         if (streams.length > 1000) throw new Error(`Activity exceeds the 1000-stream resolution read boundary: ${chat.run_id}`);
-        const streamPayloads = await store.resolveLedgerArtifactPayloads(streams, true);
+        const streamPayloads = await store.resolveLedgerArtifactPayloads(streams, true, { verifyCachedFiles: true });
         for (const row of await operatorChatExpandedStreamRows(streams, streamPayloads, entry.runId)) {
           if (ledgerArtifactLabel(row) === "turn.operator_request.resolved") messages.push(operatorActivityMessage(row, streamPayloads.get(row), protocol));
         }

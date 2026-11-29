@@ -252,7 +252,7 @@ function ledgerProjection(store) {
     const cached = resolvedArtifactPayloads.get(cacheKey);
     if (cached) {
       const value = await cached.promise;
-      if ((required || readOptions.onVerifiedFiles) && cached.files
+      if ((readOptions.verifyCachedFiles || readOptions.onVerifiedFiles) && cached.files
         && !await verifiedArtifactFilesUnchanged(cached.files, path.join(path.dirname(row.source_file), "blobs"))) {
         removeResolvedArtifactPayload(cacheKey, cached);
       } else if (!required || value !== null) {
