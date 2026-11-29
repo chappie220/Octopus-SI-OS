@@ -430,7 +430,8 @@ mod movement_gate {
     };
     use octopus_descriptors::InterfaceId;
     use octopus_interface_transport::{
-        InterfaceActivationArrival, InterfaceHostIoLimits, InterfaceLiftContext,
+        resolve_interface_descriptor, InterfaceActivationArrival, InterfaceHostIoLimits,
+        InterfaceLiftContext,
     };
     use octopus_interfaces::{DeliveryVerdict, InterfaceArtifactFile, InterfaceInvocationEnvelope};
     use octopus_ledger::{
@@ -560,14 +561,16 @@ mod movement_gate {
             }
         }
         fn context(&self, id: &str) -> InterfaceLiftContext {
-            let owner = self.root.join("registry/interface").join(id);
-            let descriptor =
-                serde_json::from_slice(&std::fs::read(owner.join("interface.json")).unwrap())
-                    .unwrap();
+            let registry = self.root.join("registry");
+            let owner = registry.join("interface").join(id);
+            let interface = InterfaceId::new(id);
+            let descriptor = resolve_interface_descriptor(&registry, &interface)
+                .unwrap()
+                .expect("fixture interface descriptor exists");
             let var = self.root.join("interfaces").join(id);
             std::fs::create_dir_all(&var).unwrap();
             let mut ctx = InterfaceLiftContext::unprivileged(
-                id.into(),
+                interface,
                 owner,
                 Some(descriptor),
                 var,
