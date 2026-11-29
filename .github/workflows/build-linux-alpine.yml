@@ -88,7 +88,8 @@ jobs:
           node -e 'require.resolve("ws", { paths: ["./app"] })'
           archive="/ci/octopus-agent-$TARGET_TRIPLE.tar.gz"
           stage=$(mktemp -d)
-          git archive HEAD LICENSE octopus app/cli app/electron app/native app/package.json app/distribution registry schemas | tar -xf - -C "$stage"
+          git archive HEAD LICENSE octopus app/cli app/electron app/native app/package.json app/distribution app/schemas \
+            app/src/components/chat/toolActivityPresentationCatalog.json registry schemas | tar -xf - -C "$stage"
           mkdir -p "$stage/app/build/cli"
           mv app/dist app/node_modules "$stage/app/"
           mv app/build/cli/shared.cjs "$runtime" "$stage/app/build/cli/"

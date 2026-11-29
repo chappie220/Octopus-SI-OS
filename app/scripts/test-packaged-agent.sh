@@ -4,6 +4,7 @@ set -eu
 test -f app/dist/index.html
 test -d app/build/cli/runtime/registry/interface
 node -e 'require.resolve("ws", { paths: ["./app"] })'
+node -e 'require("./app/cli/transcript.cjs")'
 app/build/cli/runtime/bin/octopus-linux-process-authority --version
 
 OCTOPUS_HOME=$(mktemp -d /tmp/octopus-agent.XXXXXX)
