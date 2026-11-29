@@ -2,18 +2,9 @@ name: build-linux-alpine
 
 on:
   push:
-    paths:
-      - ".github/workflows/build-linux-alpine.yml"
-      - "app/scripts/cli-target.cjs"
-      - "app/scripts/test-cli-target.cjs"
-      - "crates/octopus-file-storage/src/publication/directory.rs"
-      - "crates/octopus-verifiers/src/process_authority/linux.rs"
-      - "registry/worker_environment_kind/code_mode/packages/octopus-code-mode-engine/**"
-      - "registry/worker_environment_kind/process_session/packages/octopus-linux-process-authority/**"
-      - "registry/worker_environment_kind/process_session/packages/octopus-util-pty/**"
-      - "registry/interface/world_provider_codex/packages/octopus-shell-command/**"
-      - "registry/worker_environment_kind/filesystem_workspace/packages/octopus-applypatch/**"
-      - "registry/worker_environment_kind/filesystem_workspace/packages/octopus-system-workspace-env/**"
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       arch:
@@ -27,13 +18,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-linux-alpine-${{ github.workflow }}-${{ github.ref }}-${{ inputs.arch || 'matrix' }}
+  cancel-in-progress: true
+
 jobs:
   alpine-musl:
-    runs-on: ${{ inputs.arch == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    name: Alpine musl (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch && format('["{0}"]', inputs.arch) || '["aarch64","x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 300
     env:
-      TARGET_TRIPLE: ${{ inputs.arch == 'x86_64' && 'x86_64-unknown-linux-musl' || 'aarch64-unknown-linux-musl' }}
-      ARCH_NAME: ${{ inputs.arch || 'aarch64' }}
+      TARGET_TRIPLE: ${{ matrix.arch }}-unknown-linux-musl
+      ARCH_NAME: ${{ matrix.arch }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,8 +60,8 @@ jobs:
 
           node -e 'const { detectLinuxLibc, hostTarget } = require("./app/scripts/cli-target.cjs"); const libc = detectLinuxLibc(); const triple = hostTarget(); console.log({ libc, triple }); if (libc !== "musl" || triple !== process.env.TARGET_TRIPLE) process.exit(1);'
 
-          npm ci --prefix app
-          node --test app/scripts/test-cli-target.cjs app/scripts/test-indexed-ledger-projection.cjs
+          npm ci --prefix app --ignore-scripts
+          node --test app/scripts/test-agent-server.cjs app/scripts/test-cli-target.cjs app/scripts/test-indexed-ledger-projection.cjs
 
           cargo test --locked \
             -p octopus-linux-process-authority \
@@ -81,13 +81,24 @@ jobs:
           test -x "$life"
           readelf -l "$runtime/bin/octopus" | grep -q 'ld-musl-'
           readelf -l "$runtime/bin/octopus-linux-process-authority" | grep -q 'ld-musl-'
+          readelf -l "$life" | grep -q 'ld-musl-'
           cat "$runtime/runtime-build-receipt.json"
+
+          npm prune --prefix app --omit=dev --ignore-scripts
+          node -e 'require.resolve("ws", { paths: ["./app"] })'
+          archive="/ci/octopus-agent-$TARGET_TRIPLE.tar.gz"
+          stage=$(mktemp -d)
+          git archive HEAD LICENSE octopus app/cli app/electron app/native app/package.json app/distribution registry schemas | tar -xf - -C "$stage"
+          mkdir -p "$stage/app/build/cli"
+          mv app/dist app/node_modules "$stage/app/"
+          mv app/build/cli/shared.cjs "$runtime" "$stage/app/build/cli/"
+          tar -C "$stage" -czf "$archive" .
           BUILD_SCRIPT
           chmod 0755 "$RUNNER_TEMP/alpine-build.sh"
 
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/work" \
-            -v "$RUNNER_TEMP/alpine-build.sh:/tmp/alpine-build.sh:ro" \
+            -v "$RUNNER_TEMP:/ci" \
             -w /work \
             -e HOST_UID="$(id -u)" \
             -e HOST_GID="$(id -g)" \
@@ -125,21 +136,28 @@ jobs:
               mkdir -p "$builder_home"
               chown "$HOST_UID:$HOST_GID" "$builder_home"
 
-              exec su -s /bin/sh "$builder_user" -c "export HOME=\"$builder_home\"; exec /tmp/alpine-build.sh"
+              exec su -s /bin/sh "$builder_user" -c "export HOME=\"$builder_home\"; exec /ci/alpine-build.sh"
             '
 
-      - name: Summarize musl build outputs
+      - name: Start the extracted Agent package on Alpine
         shell: bash
         run: |
-          runtime=app/build/cli/runtime
-          life="$runtime/local-packages/registry/interface/world_provider_codex/packages/octopus-provider-codex/life-bin/octopus-provider-opencodex-life"
+          archive="$RUNNER_TEMP/octopus-agent-$TARGET_TRIPLE.tar.gz"
+          docker run --rm \
+            -v "$archive:/tmp/agent.tar.gz:ro" \
+            -v "$GITHUB_WORKSPACE/app/scripts/test-packaged-agent.sh:/tmp/test-packaged-agent.sh:ro" \
+            node:24-alpine sh -euxc '
+              apk add --no-cache alsa-lib bash curl fish libgcc libstdc++ openssl python3 sqlite-libs
+              install -d -o node -g node /tmp/octopus-agent
+              su -s /bin/sh node -c "cd /tmp/octopus-agent && tar -xzf /tmp/agent.tar.gz && sh /tmp/test-packaged-agent.sh"
+            '
           {
-            echo "### Alpine Linux musl runtime ($TARGET_TRIPLE)"
+            echo "### Verified Alpine Agent package ($TARGET_TRIPLE)"
             echo
             echo "Commit: \`$(git rev-parse HEAD)\`"
             echo
             echo '```text'
-            sha256sum "$runtime/bin/octopus" "$runtime/bin/octopus-linux-process-authority" "$life"
+            sha256sum "$archive"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -147,7 +165,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: octopus-linux-alpine-${{ env.ARCH_NAME }}
-          path: app/build
+          path: ${{ runner.temp }}/octopus-agent-${{ env.TARGET_TRIPLE }}.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

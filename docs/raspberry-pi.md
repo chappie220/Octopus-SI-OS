@@ -1,14 +1,25 @@
 # Raspberry Pi 5 with OpenRouter and Telegram
 
-Use a 64-bit Raspberry Pi OS image on the Pi 5 and run Octopus as its own
+Use 64-bit Raspberry Pi OS or Alpine Linux and run Octopus as its own
 non-root account. Confirm that `uname -m` reports `aarch64` and that Node.js
-24 or newer is an ARM64 build. Install the [Linux build prerequisites and
-AppArmor process authority](linux.md). The Telegram connector uses Python 3.
+24 or newer is an ARM64 build. Install [AppArmor process authority](linux.md).
+The Telegram connector uses Python 3.
 [Raspberry Pi OS downloads](https://www.raspberrypi.com/software/operating-systems/)
 
 ## Build and configure
 
-From the checkout on the Pi:
+For Alpine Linux, download `octopus-linux-alpine-aarch64` from the successful
+`build-linux-alpine` Actions run for the commit you want. Extract the inner
+`octopus-agent-aarch64-unknown-linux-musl.tar.gz` into a new release directory.
+It contains the launcher, Node dependencies, WebUI and runtime. On Alpine,
+install the host libraries and commands the bundle uses:
+
+```sh
+sudo apk add nodejs alsa-lib bash binutils ca-certificates fish libgcc libstdc++ openssl python3 sqlite-libs
+```
+
+For Raspberry Pi OS (glibc), use its [Linux build prerequisites](linux.md)
+and build from the checkout on the Pi:
 
 ```sh
 npm ci --prefix app
@@ -21,6 +32,10 @@ Use the release process-authority binary from
 in the Linux guide. Make sure AppArmor is active on the running kernel.
 If the parser rejects the fine-grained Unix socket rule, follow the
 [kernel compatibility setup](linux.md#kernels-with-coarse-unix-socket-mediation).
+
+Keep the Home outside the release directory and pass its existing absolute
+path with `--home` on upgrade. For a Home move, stop the runtime and recover
+unfinished workspace operations at the original path before copying it.
 
 In the selected Home's `.env` file, set the following variables. Give the
 file mode `0600`. Replace the placeholders with your OpenRouter key, BotFather

@@ -54,6 +54,22 @@ test("CLI projection readers leave publication recovery to its owning mutation",
         assert.equal(cleanup.journal.writes[0].publication.receipt.before_hash, null);
         assert.deepEqual((await fs.readdir(transactions)).filter(name => name !== ".octopus-publication"), []);
         for (const method of ["publishFiles", "snapshotDirectory", "publishDirectoryMoves", "reclaimDirectory"]) assert.ok(calls.includes(method), `${kind} omitted ${method}`);
+        if (kind === "environment") {
+          const movedHome = path.join(root, "moved-home");
+          await fs.cp(environment.home, movedHome, { recursive: true });
+          const moved = { octopusHomeRoot: movedHome, registryRoot: path.join(movedHome, "registry") };
+          const { recoverWorkspaceTransactions } = require("../electron/workspaceSetup.cjs");
+          const movedState = path.join(movedHome, "client-state/workspace");
+          const movedPlan = path.join(movedState, "directory-cleanup", `${journal.operation_id}.json`);
+          const originalReceipt = await fs.readFile(movedPlan, "utf8");
+          assert.deepEqual(await recoverWorkspaceTransactions(moved), { recovered: 0 });
+          assert.equal(await fs.readFile(movedPlan, "utf8"), originalReceipt);
+          await fs.mkdir(path.join(movedState, "transactions", journal.operation_id));
+          await assert.rejects(recoverWorkspaceTransactions(moved), /Reclaimed workspace transaction was restored/);
+          cleanup.publication.reclaimed = false;
+          await fs.writeFile(movedPlan, JSON.stringify(cleanup));
+          await assert.rejects(recoverWorkspaceTransactions(moved), /is unfinished .* original Home path/);
+        }
       } finally { await reader.close(); environment.close(); }
     }
   } finally { await fs.rm(root, { recursive: true, force: true }); }

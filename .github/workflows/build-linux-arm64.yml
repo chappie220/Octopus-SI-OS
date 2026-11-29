@@ -54,7 +54,7 @@ jobs:
           cat "$runtime/runtime-build-receipt.json"
           cat "$provider/build-receipt.json"
           {
-            echo "### Linux ARM64 runtime"
+            echo "### Linux ARM64 runtime (glibc)"
             echo
             echo "Commit: \`$(git rev-parse HEAD)\`"
             echo
@@ -69,7 +69,7 @@ jobs:
       - name: Upload Linux ARM64 build
         uses: actions/upload-artifact@v4
         with:
-          name: octopus-linux-arm64
+          name: octopus-linux-arm64-gnu
           path: app/build
           if-no-files-found: error
           compression-level: 0
