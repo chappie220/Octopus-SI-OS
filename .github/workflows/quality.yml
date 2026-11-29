@@ -397,7 +397,11 @@ jobs:
           tool: nextest
 
       - name: Run authoring, provider recovery and voice contracts
-        run: cargo nextest run --locked -p octopus-run-authoring -p octopus-provider-codex -p octopus-realtime-signaling --lib --test checked_input_writers --test notification_coverage
+        # Direct emission's package verifier requires an installed process authority service.
+        run: |
+          cargo nextest run --locked -p octopus-run-authoring -p octopus-provider-codex -p octopus-realtime-signaling --lib \
+            --test checked_input_writers --test notification_coverage \
+            -E 'not test(runtime_gate_enforces_operation_call_allowed_on_direct_emission)'
 
       - name: Conditioned file publication contracts
         run: cargo nextest run --locked -p octopus-operator-chat-client --test conditioned_publication
