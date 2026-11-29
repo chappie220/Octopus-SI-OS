@@ -45,6 +45,7 @@ function createLedgerIndex(indexPath, ledgerRows, durableEndOffset) {
       start_offset, end_offset
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  db.exec("BEGIN");
   for (const entry of ledgerRows) {
     const row = entry.row;
     const isMark = row.kind && typeof row.kind === "object" && typeof row.kind.MarkOutcomeAdmitted === "string";
@@ -68,6 +69,7 @@ function createLedgerIndex(indexPath, ledgerRows, durableEndOffset) {
   meta.run("schema_version", "4");
   meta.run("watermark", String(ledgerRows.length));
   meta.run("durable_end_offset", String(durableEndOffset));
+  db.exec("COMMIT");
   db.close();
 }
 
@@ -198,6 +200,40 @@ test("indexed ledger projection serves marks, artifacts, labels, snapshot, topol
   }
 });
 
+test("older verified outcomes remain visible after the recent mark window fills", async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-mark-window-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const durableRoot = path.join(root, "ledger");
+  await fs.mkdir(durableRoot);
+  const hash = Array(32).fill(0xaa);
+  const artifact = { id: `tool.call:${"aa".repeat(32)}`, content: hash };
+  let offset = 0;
+  const lines = [];
+  const entries = Array.from({ length: 4_100 }, (_, seq) => {
+    const mark = `check.${seq}`;
+    const row = {
+      seq, lamport: seq + 1, recorded_at_unix_ms: 1000 + seq, trace: "trace-1",
+      kind: { MarkOutcomeAdmitted: mark }, from: { Interface: "chat_iface" }, to: { Interface: "worker-1" },
+      artifact, invocation_metadata: { name: mark, run: "run-1", run_epoch: 1, class: "success", evidence: artifact, subject: "cp-1", verifier: "v1", verifier_package: null, details: {} },
+    };
+    const line = `${JSON.stringify(row)}\n`;
+    const startOffset = offset;
+    offset += Buffer.byteLength(line);
+    lines.push(line);
+    return { row, startOffset, endOffset: offset };
+  });
+  await fs.writeFile(path.join(durableRoot, "movements.jsonl"), lines.join(""));
+  createLedgerIndex(path.join(durableRoot, "ledger-index.sqlite"), entries, offset);
+  const store = createProjectionContext({ resolveRepoRoot: () => root, octopusHome: () => root });
+  try {
+    const outcomes = await store.readIndexedOutcomeIndex({ durableRoot });
+    assert.equal(outcomes.get("run-1\0check.0"), "closed");
+    assert.equal(outcomes.get("run-1\0check.4099"), "closed");
+  } finally {
+    store.close();
+  }
+});
+
 test("incremental ledger, chat index, and required artifact caches reuse memory without reopening SQLite or blobs", async () => {
   const { blake3 } = require("@noble/hashes/blake3");
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-mem-reuse-")));
@@ -286,6 +322,29 @@ test("incremental ledger, chat index, and required artifact caches reuse memory 
   }
 });
 
+test("runtime log ingestion resumes across unchanged, appended, and replaced files", async (t) => {
+  const { ingestRuntimeLogIntoSqlite } = require("../cli/environment.cjs");
+  const { closeAllSqliteLogStores, openSqliteLogStore } = require("../electron/sqliteLogStore.cjs");
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "oct-runtime-log-"));
+  t.after(async () => { closeAllSqliteLogStores(); await fs.rm(home, { recursive: true, force: true }); });
+  const file = path.join(home, "runtime.log");
+  const ingest = () => ingestRuntimeLogIntoSqlite(home, file);
+  await fs.writeFile(file, "start\npartial");
+  await Promise.all([ingest(), ingest()]);
+  closeAllSqliteLogStores();
+  await ingest();
+  await fs.appendFile(file, " line\n");
+  await ingest();
+  await fs.writeFile(file, "truncated then grown beyond the previous offset\n");
+  await ingest();
+  await fs.rename(file, `${file}.old`);
+  await fs.writeFile(file, "replacement\n");
+  await ingest();
+  assert.deepEqual(openSqliteLogStore(home).readTail(20).map((row) => row.message), [
+    "start", "partial line", "truncated then grown beyond the previous offset", "replacement",
+  ]);
+});
+
 test("operatorChatIndex stays cached above 50,000 chat rows without reopening SQLite", async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-chat-50k-")));
   for (const dir of ["ledger", "registry/interface/chat_iface", "state/runs", "state/ee_instances"]) {
@@ -354,6 +413,16 @@ test("operatorChatIndex stays cached above 50,000 chat rows without reopening SQ
     assert.equal(first.rowsByRun.get("run-active").length, 20);
     assert.equal(first.nextMovementSeq, totalRows - 1);
 
+    const projection = { durableRoot: path.join(root, "ledger") };
+    const longRun = new Set(["run-other"]);
+    const recent = await store.readIndexedOperatorChatLedgerRows(projection, longRun);
+    assert.equal(recent.rowsByRun.get("run-other").length, 4_096);
+    const history = await store.readIndexedOperatorChatLedgerRows(projection, longRun, true);
+    assert.equal(history.rowsByRun.get("run-other").length, totalRows - 20);
+    assert.equal(history.rowsByRun.get("run-other")[0].seq, 0);
+    const oldDelta = await store.readIndexedOperatorChatLedgerDelta(projection, longRun, 100);
+    assert.equal(oldDelta.rowsByRun.get("run-other")[0].seq, 101);
+
     // Delete SQLite index — repeated polls & deltas MUST hit the in-memory bounded cache without reopening SQLite.
     await fs.rm(indexPath);
 
@@ -389,23 +458,18 @@ test("sqliteClientStore and sqliteLogStore consolidate loose caches and enforce 
     await fs.utimes(sampleFile, oldTime, oldTime);
     const sampleStat = await fs.stat(sampleFile);
     const expectedHash = "ab".repeat(32);
+    const settledAt = Math.max(sampleStat.mtimeMs, sampleStat.ctimeMs) + 3_000;
 
     setSettledHashStoreHome(root);
-    setSettledFileSha256(sampleFile, sampleStat, { sha256: expectedHash, size: content.length });
-    const hit1 = getSettledFileSha256(sampleFile, sampleStat);
+    setSettledFileSha256(sampleFile, sampleStat, { sha256: expectedHash, size: content.length }, settledAt);
+    const hit1 = getSettledFileSha256(sampleFile, sampleStat, settledAt);
     assert.deepEqual(hit1, { sha256: expectedHash, size: content.length });
-    // Verify hardlink / alternate path to same inode gets instant persistent SQLite hit.
-    if (process.platform !== "win32") {
-      const linkedPath = path.join(root, "linked.bin");
-      await fs.link(sampleFile, linkedPath);
-      const linkedStat = await fs.stat(linkedPath);
-      assert.deepEqual(getSettledFileSha256(linkedPath, linkedStat), { sha256: expectedHash, size: content.length });
-    } else {
-      assert.deepEqual(
-        getSettledFileSha256(path.join(root, "alias-same-inode.bin"), sampleStat),
-        { sha256: expectedHash, size: content.length },
-      );
-    }
+    assert.deepEqual(getSettledFileSha256(path.join(root, "alias-same-inode.bin"), sampleStat, settledAt), hit1);
+    await fs.writeFile(sampleFile, Buffer.alloc(content.length, 0x62));
+    await fs.utimes(sampleFile, oldTime, oldTime);
+    const rewritten = await fs.stat(sampleFile);
+    assert.equal(rewritten.mtimeMs, sampleStat.mtimeMs);
+    assert.equal(getSettledFileSha256(sampleFile, rewritten, rewritten.ctimeMs + 3_000), null);
 
     // Ensure zero loose cache files under client/projection-cache.
     await assert.rejects(() => fs.stat(path.join(root, "client/projection-cache")));

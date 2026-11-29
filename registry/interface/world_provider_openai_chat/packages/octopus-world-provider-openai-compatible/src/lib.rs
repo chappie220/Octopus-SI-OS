@@ -1,6 +1,7 @@
 mod config;
 mod dispatch;
 mod life;
+mod operations;
 mod wire;
 
 pub mod world_provider;

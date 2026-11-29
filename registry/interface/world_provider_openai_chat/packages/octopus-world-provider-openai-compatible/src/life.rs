@@ -200,13 +200,13 @@ async fn drive_with_retries(
             return emit_turn_error(ctx, run, &turn, &handoff, 0, &evidence).await;
         }
     };
-    let telegram_send_allowed = match crate::world_provider::telegram_send_allowed(&handoff).await {
-        Ok(allowed) => allowed,
+    let operations = match crate::operations::declared_operations(&turn.envelope, &handoff).await {
+        Ok(operations) => operations,
         Err(error) => return emit_turn_error(ctx, run, &turn, &handoff, 0, error.evidence()).await,
     };
     let prepared = match driver
         .prepare_artifact_and_materialize_local_outputs(
-            turn.envelope.clone(), &output_root, &callable_tools, handoff.invocation_session_snapshot().as_ref(), telegram_send_allowed,
+            turn.envelope.clone(), &output_root, &callable_tools, handoff.invocation_session_snapshot().as_ref(), operations,
         )
     {
         Ok(PreparedProviderTurn::Local(outputs)) => {

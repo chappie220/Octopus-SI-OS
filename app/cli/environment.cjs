@@ -545,41 +545,70 @@ function projectionStore(environment, { onChange } = {}) {
 
 const RUNTIME_LOG_MAX_BYTES = 4 * 1024 * 1024;
 const RUNTIME_LOG_TAIL_BYTES = 256 * 1024;
+const runtimeLogIngestions = new Map();
 
-async function ingestRuntimeLogIntoSqlite(home, logPath) {
-  let stat;
+function ingestRuntimeLogIntoSqlite(home, logPath, { rotate = false } = {}) {
+  const previous = runtimeLogIngestions.get(logPath) ?? Promise.resolve();
+  const pending = previous.catch(() => {}).then(() => ingestRuntimeLog(home, logPath, rotate));
+  runtimeLogIngestions.set(logPath, pending);
+  return pending.finally(() => {
+    if (runtimeLogIngestions.get(logPath) === pending) runtimeLogIngestions.delete(logPath);
+  });
+}
+
+async function ingestRuntimeLog(home, logPath, rotate) {
+  let source;
   try {
-    stat = await fsp.lstat(logPath);
+    source = await fsp.open(logPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   } catch (error) {
     if (error?.code === "ENOENT") return;
     throw error;
   }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0) return;
-  const maxRead = Math.min(stat.size, RUNTIME_LOG_MAX_BYTES);
-  const start = Math.max(0, stat.size - maxRead);
-  const buf = Buffer.alloc(maxRead);
-  const src = await fsp.open(logPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  let bytesRead = 0;
   try {
-    ({ bytesRead } = await src.read(buf, 0, maxRead, start));
+    const stat = await source.stat();
+    if (!stat.isFile() || stat.nlink !== 1) return;
+    const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+    const logStore = openSqliteLogStore(home);
+    let cursor = logStore.runtimeLogCursor(logPath);
+    let offset = 0;
+    if (cursor?.identity === identity && cursor.offset <= stat.size) {
+      const anchor = Buffer.from(cursor.anchor, "hex");
+      const current = Buffer.alloc(anchor.length);
+      if (anchor.length === 0) offset = cursor.offset;
+      else {
+        const { bytesRead } = await source.read(current, 0, current.length, cursor.offset - anchor.length);
+        if (bytesRead === anchor.length && current.equals(anchor)) offset = cursor.offset;
+      }
+    }
+    while (offset < stat.size) {
+      const buffer = Buffer.alloc(Math.min(stat.size - offset, RUNTIME_LOG_MAX_BYTES));
+      const { bytesRead } = await source.read(buffer, 0, buffer.length, offset);
+      if (!bytesRead) break;
+      const bytes = buffer.subarray(0, bytesRead);
+      const newline = bytes.lastIndexOf(0x0a);
+      const consumed = (rotate || bytesRead === RUNTIME_LOG_MAX_BYTES) && newline < 0 ? bytesRead : newline + 1;
+      if (consumed === 0) break;
+      const chunk = bytes.subarray(0, consumed);
+      const next = { identity, offset: offset + consumed, anchor: chunk.subarray(-64).toString("hex") };
+      if (!logStore.ingestRuntimeChunk(logPath, cursor, next, chunk.toString("utf8"))) return;
+      cursor = next;
+      offset = next.offset;
+    }
+    if (rotate && offset === stat.size && stat.size >= RUNTIME_LOG_MAX_BYTES) {
+      const tail = Buffer.alloc(RUNTIME_LOG_TAIL_BYTES);
+      const { bytesRead } = await source.read(tail, 0, tail.length, stat.size - tail.length);
+      await fsp.writeFile(logPath, tail.subarray(0, bytesRead), { mode: 0o600 });
+      const next = { identity, offset: bytesRead, anchor: tail.subarray(0, bytesRead).subarray(-64).toString("hex") };
+      logStore.ingestRuntimeChunk(logPath, cursor, next, "");
+    }
   } finally {
-    await src.close();
-  }
-  if (bytesRead > 0) {
-    try {
-      const logStore = openSqliteLogStore(home);
-      logStore.appendLines("runtime", "info", buf.subarray(0, bytesRead).toString("utf8"));
-    } catch {}
-  }
-  if (stat.size >= RUNTIME_LOG_MAX_BYTES) {
-    const keepBytes = Math.min(bytesRead, RUNTIME_LOG_TAIL_BYTES);
-    await fsp.writeFile(logPath, buf.subarray(bytesRead - keepBytes, bytesRead), { mode: 0o600 });
+    await source.close();
   }
 }
 
 async function rotateRuntimeLogIfOversized(logPath, home = null) {
   if (home) {
-    await ingestRuntimeLogIntoSqlite(home, logPath);
+    await ingestRuntimeLogIntoSqlite(home, logPath, { rotate: true });
     return;
   }
   let stat;

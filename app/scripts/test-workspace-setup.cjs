@@ -2394,6 +2394,8 @@ async function verifyMaintenanceSetup(temporary) {
   const owner = path.join(registry, "interface", "world_operator_chat");
   await fs.mkdir(owner, { recursive: true });
   await fs.copyFile(path.resolve(__dirname, "../../registry/interface/world_operator_chat/maintenance-client.cjs"), path.join(owner, "maintenance-client.cjs"));
+  await fs.mkdir(path.join(owner, "client"), { recursive: true });
+  await fs.copyFile(path.resolve(__dirname, "../../registry/interface/world_operator_chat/client/values.cjs"), path.join(owner, "client", "values.cjs"));
   const { maintenanceFixture } = require("../../registry/interface/world_operator_chat/test_maintenance_client.cjs");
   const request = setupRequest("maintenance_setup_12345678"); request.projects = [];
   let invalid = "";

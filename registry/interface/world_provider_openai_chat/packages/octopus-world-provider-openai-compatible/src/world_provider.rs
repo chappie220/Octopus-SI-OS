@@ -26,6 +26,7 @@ use crate::config::{
     MODELS_LIST_LABEL,
 };
 use crate::dispatch::DispatchAdmission;
+use crate::operations::{declared_operations, DeclaredOperation, DeclaredOperations};
 use crate::wire::{
     execute_chat_completion, execute_model_catalog, refresh_azure_authentication,
     ProviderResponseEvidence,
@@ -37,10 +38,6 @@ pub const INTERFACE_INPUT_LABEL: &str = "interface.input";
 
 const INTERFACE_ARTIFACT_OUTPUT_LABEL: &str = "interface.artifact.output";
 const TOOL_CALL_LABEL: &str = "tool.call";
-const TELEGRAM_INTERFACE: &str = "world_telegram";
-const TELEGRAM_SEND: &str = "telegram.send_message";
-const TELEGRAM_REQUEST: &str = "telegram.operation.request";
-const TELEGRAM_RESULT: &str = "telegram.operation.result";
 const TELEGRAM_RECEIPT_PREFIX: &str = "telegram-reply-";
 const TELEGRAM_RECEIPT_TEXT: &str = "Telegram reply sent.";
 
@@ -66,7 +63,7 @@ pub(crate) struct PreparedChatCompletion {
     messages: Vec<Value>,
     tools: Vec<Value>,
     model_visible_tool_names: BTreeSet<String>,
-    telegram_send_enabled: bool,
+    operations: BTreeMap<String, DeclaredOperation>,
 }
 
 pub struct WorldProviderInterfaceDriver {
@@ -264,8 +261,9 @@ impl WorldProviderInterfaceDriver {
     ) -> Result<Vec<ProviderEmission>, ProviderDriverError> {
         let callable_tools = handoff.callable_tool_names(&input)
             .map_err(|error| ProviderDriverError::failed_closed("provider_tool_topology_invalid", error))?;
-        match self.prepare_artifact_and_materialize_local_outputs(input, output_root, &callable_tools, handoff.invocation_session_snapshot().as_ref(),
-            telegram_send_allowed(handoff).await?,
+        let operations = declared_operations(&input, handoff).await?;
+        match self.prepare_artifact_and_materialize_local_outputs(
+            input, output_root, &callable_tools, handoff.invocation_session_snapshot().as_ref(), operations,
         )? {
             PreparedProviderTurn::Local(outputs) => Ok(outputs),
             PreparedProviderTurn::Network(prepared) => {
@@ -288,7 +286,7 @@ impl WorldProviderInterfaceDriver {
         output_root: &Path,
         callable_tools: &BTreeSet<String>,
         session_snapshot: Option<&ProviderInvocationSessionSnapshot>,
-        telegram_send_allowed: bool,
+        operations: DeclaredOperations,
     ) -> Result<PreparedProviderTurn, ProviderDriverError> {
         let request_bytes = input.read_artifact_payload().map_err(|error| {
             ProviderDriverError::protocol(
@@ -309,8 +307,16 @@ impl WorldProviderInterfaceDriver {
                 format!("provider input artifact manifest cannot be read: {error}"),
             )
         })?;
-        if manifest.label == TELEGRAM_RESULT {
-            return telegram_delivery_receipt(output_root, &request).map(PreparedProviderTurn::Local);
+        if operations.tools.values().any(|operation| operation.output_label == manifest.label) {
+            let name = required_trimmed_string(&request, "operation", "operation result")?;
+            if !operations.tools.get(&name).is_some_and(|operation| {
+                operation.output_label == manifest.label
+                    && input.metadata.as_ref().and_then(|metadata| metadata.checkpoint_binding_policy.as_ref())
+                        .is_some_and(|bindings| bindings.inbound.interface == operation.interface)
+            }) {
+                return Err(ProviderDriverError::protocol("operation_result_unbound", "operation result does not match its declared route"));
+            }
+            return operation_receipt(output_root, &name, &request).map(PreparedProviderTurn::Local);
         }
         if manifest.label == MODELS_LIST_LABEL {
             if !request.as_object().is_some_and(Map::is_empty) {
@@ -355,38 +361,27 @@ impl WorldProviderInterfaceDriver {
             callable_tools, &hidden_tools);
         let (mut tools, mut model_visible_tool_names, hidden_tools) =
             resolve_model_tool_projection(&input, hidden_tools, model_config.request.model_tools)?;
-        let telegram_send_enabled = telegram_send_allowed && model_config.request.model_tools == ModelToolsMode::Native;
-        if telegram_send_enabled {
-            request_body.insert("parallel_tool_calls".to_string(), Value::Bool(false));
-            let metadata = input.metadata().map_err(|error| {
-                ProviderDriverError::failed_closed("invocation_metadata_invalid", error.to_string())
-            })?;
-            if !metadata.allowed_interfaces().iter().any(|id| id == TELEGRAM_INTERFACE)
-                || !model_visible_tool_names.insert(TELEGRAM_SEND.to_string())
-            {
-                return Err(ProviderDriverError::failed_closed(
-                    "telegram_send_topology_invalid", "Telegram operation is not uniquely granted".to_string(),
-                ));
-            }
-            tools.push(json!({
-                "type": "function",
-                "function": {
-                    "name": encode_tool_name(TELEGRAM_SEND),
-                    "description": "Reply to a Telegram message. Use its chat id, message id and topic when present. After a successful result, do not send it again.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "text": {"type":"string","minLength":1},
-                            "chat_id": {"type":"integer"},
-                            "topic_id": {"type":"integer","minimum":1},
-                            "reply_to_message_id": {"type":"integer","minimum":1},
-                            "format": {"type":"string","enum":["text","markdown","html"]}
-                        },
-                        "required":["text"],
-                        "additionalProperties":false
-                    }
+        let mut routed_operations = BTreeMap::new();
+        if model_config.request.model_tools == ModelToolsMode::Native {
+            for (name, operation) in &operations.tools {
+                if !model_visible_tool_names.insert(name.clone()) {
+                    return Err(ProviderDriverError::failed_closed(
+                        "operation_tool_collision", format!("model-visible operation '{name}' also names a tool"),
+                    ));
                 }
-            }));
+                tools.push(json!({
+                    "type": "function",
+                    "function": {
+                        "name": encode_tool_name(name),
+                        "description": operation.description,
+                        "parameters": operation.input_schema,
+                    }
+                }));
+            }
+            if !operations.tools.is_empty() {
+                request_body.insert("parallel_tool_calls".to_string(), Value::Bool(false));
+                routed_operations = operations.tools.clone();
+            }
         }
         let messages = match assemble_messages(
             &input,
@@ -395,6 +390,7 @@ impl WorldProviderInterfaceDriver {
             &hidden_tools,
             self.interface_id.as_str(),
             session_snapshot,
+            &operations,
         )? {
             MessageAssembly::Ready(messages) => messages,
             MessageAssembly::AwaitingToolResults(groups) => {
@@ -410,7 +406,7 @@ impl WorldProviderInterfaceDriver {
                 messages,
                 tools,
                 model_visible_tool_names,
-                telegram_send_enabled,
+                operations: routed_operations,
             })),
         ))
     }
@@ -493,27 +489,26 @@ impl WorldProviderInterfaceDriver {
         }
         let mut emissions = Vec::with_capacity(translated.artifacts.len());
         for artifact in translated.artifacts {
-            if prepared.telegram_send_enabled
-                && matches!(&artifact.route, ProviderEmissionRoute::Tool { tool } if tool == TELEGRAM_SEND)
-            {
-                let operation = json!({
-                    "operation": TELEGRAM_SEND,
-                    "arguments": artifact.neutral_output["arguments"],
-                    "correlation_id": artifact.neutral_output["correlation_id"]
-                });
-                let output = serde_json::to_vec(&operation).map_err(|error| {
-                    ProviderDriverError::protocol("telegram_request_invalid", error.to_string())
-                })?;
-                let request = InterfaceArtifactFile::write(output_root, TELEGRAM_REQUEST, &output)
-                    .map_err(|error| ProviderDriverError::protocol("telegram_request_invalid", error.to_string()))?;
-                emissions.push(ProviderEmission {
-                    artifact: request,
-                    route: ProviderEmissionRoute::Operation {
-                        interface: InterfaceId::new(TELEGRAM_INTERFACE.to_string()),
-                        result_label: TELEGRAM_RESULT.to_string(),
-                    },
-                });
-                continue;
+            if let ProviderEmissionRoute::Tool { tool } = &artifact.route {
+                if let Some(operation) = prepared.operations.get(tool) {
+                    let request = json!({
+                        "operation": tool,
+                        "arguments": artifact.neutral_output["arguments"],
+                        "correlation_id": artifact.neutral_output["correlation_id"],
+                    });
+                    let output = serde_json::to_vec(&request)
+                        .map_err(|error| ProviderDriverError::protocol("operation_request_invalid", error.to_string()))?;
+                    let request = InterfaceArtifactFile::write(output_root, &operation.request_label, &output)
+                        .map_err(|error| ProviderDriverError::protocol("operation_request_invalid", error.to_string()))?;
+                    emissions.push(ProviderEmission {
+                        artifact: request,
+                        route: ProviderEmissionRoute::Operation {
+                            interface: operation.interface.clone(),
+                            result_label: operation.output_label.clone(),
+                        },
+                    });
+                    continue;
+                }
             }
             let output_bytes = serde_json::to_vec(&artifact.neutral_output).map_err(|error| {
                 ProviderDriverError::protocol(
@@ -580,46 +575,32 @@ impl WorldProviderInterfaceDriver {
     }
 }
 
-fn telegram_delivery_receipt(
+fn operation_receipt(
     output_root: &Path,
+    name: &str,
     result: &Value,
 ) -> Result<Vec<ProviderEmission>, ProviderDriverError> {
-    if result.get("operation").and_then(Value::as_str) != Some(TELEGRAM_SEND) {
-        return Err(ProviderDriverError::protocol(
-            "telegram_result_operation_invalid", "unexpected Telegram operation result".to_string(),
-        ));
-    }
-    let correlation_id = required_trimmed_string(result, "correlation_id", "Telegram result")?;
+    let correlation_id = required_trimmed_string(result, "correlation_id", "operation result")?;
     if result.get("ok").and_then(Value::as_bool) != Some(true) {
         let code = result.pointer("/error/code").and_then(Value::as_str).unwrap_or("unknown_error");
         return Err(ProviderDriverError::failed_closed(
-            "telegram_send_failed", format!("Telegram message delivery failed ({code})"),
+            "interface_operation_failed", format!("Operation '{name}' failed ({code})"),
         ));
     }
-    if !result.pointer("/result/message_ids").and_then(Value::as_array)
-        .is_some_and(|ids| !ids.is_empty() && ids.iter().all(Value::is_u64))
-    {
-        return Err(ProviderDriverError::protocol(
-            "telegram_delivery_unconfirmed", "Telegram returned no message ids".to_string(),
-        ));
+    if !result.get("result").is_some_and(Value::is_object) {
+        return Err(ProviderDriverError::protocol("operation_result_invalid", "successful operation has no result object"));
     }
+    let text = format!("Operation completed: {name}.");
     let output = serde_json::to_vec(&json!({
         "label": INTERFACE_ARTIFACT_OUTPUT_LABEL,
-        "content": TELEGRAM_RECEIPT_TEXT,
-        "text": TELEGRAM_RECEIPT_TEXT,
-        "provider_message_id": format!("{TELEGRAM_RECEIPT_PREFIX}{correlation_id}"),
-        "provider_context": {"content": TELEGRAM_RECEIPT_TEXT, "replay": {}},
-    })).map_err(|error| ProviderDriverError::protocol("telegram_receipt_invalid", error.to_string()))?;
+        "content": text,
+        "text": text,
+        "provider_message_id": format!("operation-reply-{correlation_id}"),
+        "provider_context": {"content": text, "replay": {}},
+    })).map_err(|error| ProviderDriverError::protocol("operation_receipt_invalid", error.to_string()))?;
     let artifact = InterfaceArtifactFile::write(output_root, INTERFACE_ARTIFACT_OUTPUT_LABEL, &output)
-        .map_err(|error| ProviderDriverError::protocol("telegram_receipt_invalid", error.to_string()))?;
+        .map_err(|error| ProviderDriverError::protocol("operation_receipt_invalid", error.to_string()))?;
     Ok(vec![ProviderEmission { artifact, route: ProviderEmissionRoute::ClientProjection }])
-}
-
-pub(crate) async fn telegram_send_allowed(handoff: &ProviderOutputHandoff) -> Result<bool, ProviderDriverError> {
-    handoff.operation_allowlist(&InterfaceId::new(TELEGRAM_INTERFACE.to_string()), TELEGRAM_REQUEST)
-        .await
-        .map(|allowlist| allowlist.is_some_and(|operations| operations.contains(TELEGRAM_SEND)))
-        .map_err(|error| ProviderDriverError::failed_closed("telegram_send_topology_invalid", error))
 }
 
 fn required_formed_models(
@@ -894,6 +875,7 @@ fn assemble_messages(
     hidden_tools: &[String],
     interface_id: &str,
     session_snapshot: Option<&ProviderInvocationSessionSnapshot>,
+    operations: &DeclaredOperations,
 ) -> Result<MessageAssembly, ProviderDriverError> {
     let mut artifacts = Vec::with_capacity(input.artifact_binding_payloads.len() + 1);
     let mut session_sources = BTreeSet::new();
@@ -1321,6 +1303,15 @@ fn assemble_messages(
         {
             continue;
         }
+        if let Some(label) = artifact.label.as_deref() {
+            if operations.tools.values().any(|operation| label == operation.request_label || label == operation.output_label) {
+                continue;
+            }
+            if operations.task_input_labels.contains(label) {
+                conversation.push(json!({"role":"user","content":render_json(&artifact.value)?}));
+                continue;
+            }
+        }
         if let Some(message) = model_message_from_artifact(
             artifact.label.as_deref(),
             &artifact.value,
@@ -1407,12 +1398,6 @@ fn model_message_from_artifact(
             "role": "user",
             "content": render_json(value)?
         })));
-    }
-    if label == Some(TELEGRAM_RESULT) || label == Some(TELEGRAM_REQUEST) {
-        return Ok(None);
-    }
-    if label == Some("telegram.event") {
-        return Ok(Some(json!({"role":"user","content":render_json(value)?})));
     }
     if current {
         return Ok(Some(json!({
@@ -2722,7 +2707,7 @@ mod tests {
             &driver.config,
             &[],
             driver.interface_id.as_str(),
-            None,
+            None, &DeclaredOperations::default(),
         )
         .unwrap();
         let MessageAssembly::Ready(messages) = messages else {
@@ -2761,7 +2746,7 @@ mod tests {
             &driver.config,
             &[],
             driver.interface_id.as_str(),
-            None,
+            None, &DeclaredOperations::default(),
         )
         .unwrap();
         let MessageAssembly::Ready(messages) = assembled else {
@@ -2794,20 +2779,20 @@ mod tests {
             "correlation_id": "stale", "provider_message_id": "failed-turn"
         }));
         assert!(assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None,
+            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
         ).is_err());
         bind_json(&mut envelope, "file.read.result:orphan", json!({
             "label": "file.read.result", "tool": "file.read", "ok": true,
             "correlation_id": "orphan", "body": {}
         }));
         assert!(assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None,
+            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
         ).is_err());
         bind_json(&mut envelope, "turn.error:failed", json!({
             "label": TURN_ERROR_LABEL, "message": "Tool batch failed"
         }));
         let MessageAssembly::Ready(messages) = assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None,
+            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
         ).unwrap() else {
             panic!("failed tool history must not reopen the old batch");
         };
@@ -2819,7 +2804,7 @@ mod tests {
             "correlation_id": "live", "provider_message_id": "live-turn"
         }));
         assert!(assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None,
+            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
         ).is_err());
     }
 
@@ -2838,7 +2823,7 @@ mod tests {
         });
         bind_json(&mut envelope, "interface.artifact.output:telegram", receipt.clone());
         let MessageAssembly::Ready(messages) = assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None,
+            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
         ).unwrap() else {
             panic!("legacy receipt must not block a new turn");
         };
@@ -2848,22 +2833,22 @@ mod tests {
         let mut envelope = input(prompt.clone());
         bind_json(&mut envelope, "interface.artifact.output:ordinary", unrelated);
         assert!(assemble_messages(
-            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None,
+            &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
         ).is_err());
     }
 
     #[test]
-    fn telegram_delivery_receipt_finishes_locally() {
+    fn operation_receipt_finishes_locally() {
         let root = std::env::temp_dir().join(format!("octopus-telegram-receipt-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let result = json!({"label": TELEGRAM_RESULT, "operation": TELEGRAM_SEND,
+        let result = json!({"label": "test.operation.result", "operation": "test.send",
             "correlation_id": "test", "ok": true, "result": {"message_ids": [1]}});
-        let output = telegram_delivery_receipt(&root, &result).unwrap();
+        let output = operation_receipt(&root, "test.send", &result).unwrap();
         assert_eq!(output.len(), 1);
         assert_eq!(output[0].artifact.read_manifest().unwrap().label, INTERFACE_ARTIFACT_OUTPUT_LABEL);
         let mut failure = result;
         failure["ok"] = json!(false);
-        assert!(telegram_delivery_receipt(&root, &failure).is_err());
+        assert!(operation_receipt(&root, "test.send", &failure).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2899,10 +2884,10 @@ mod tests {
             ]),
         };
         assert!(assemble_messages(
-            &envelope, &current, &driver.config, &[], driver.interface_id.as_str(), None,
+            &envelope, &current, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
         ).is_err());
         let MessageAssembly::Ready(messages) = assemble_messages(
-            &envelope, &current, &driver.config, &[], driver.interface_id.as_str(), Some(&snapshot),
+            &envelope, &current, &driver.config, &[], driver.interface_id.as_str(), Some(&snapshot), &DeclaredOperations::default(),
         ).unwrap() else {
             panic!("grounded history must be ready");
         };
@@ -2965,7 +2950,7 @@ mod tests {
             &driver.config,
             &[],
             driver.interface_id.as_str(),
-            None,
+            None, &DeclaredOperations::default(),
         )
         .unwrap();
         let MessageAssembly::AwaitingToolResults(groups) = pending else {
@@ -3007,7 +2992,7 @@ mod tests {
             &driver.config,
             &[],
             driver.interface_id.as_str(),
-            None,
+            None, &DeclaredOperations::default(),
         )
         .unwrap();
         let MessageAssembly::Ready(messages) = ready else {
@@ -3259,7 +3244,7 @@ mod tests {
         bind_json(&mut partial, "tool.call:call-2", call_two);
         assert!(matches!(
             driver
-                .prepare_artifact_and_materialize_local_outputs(partial, &root.join("local"), &BTreeSet::from(["artifact.read".into()]), None, false)
+                .prepare_artifact_and_materialize_local_outputs(partial, &root.join("local"), &BTreeSet::from(["artifact.read".into()]), None, DeclaredOperations::default())
                 .unwrap(),
             PreparedProviderTurn::Local(_)
         ));

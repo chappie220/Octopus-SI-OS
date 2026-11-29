@@ -1215,7 +1215,12 @@ async fn input_revision_cli_preserves_payload_intent_and_requires_checked_writer
         assert!(runtime.worker_interface_policies.contains_key(&plan.worker_interface_id.clone().into()), "planned worker {}", std::fs::read_to_string(request.roots.registry_root.join("interface").join(&plan.worker_interface_id).join("policy.json")).unwrap());
         let log = LiveMovementLog::new(DurableLog::open(root.join("ledger/movements.jsonl")).unwrap());
         let (sender, arrivals) = tokio::sync::mpsc::channel(16);
-        let descriptor = serde_json::from_slice(&std::fs::read(request.roots.registry_root.join("interface").join(provider.as_str()).join("interface.json")).unwrap()).unwrap();
+        let interfaces = request.roots.registry_root.join("interface");
+        let mut descriptor: octopus_interfaces::InterfaceDescriptor =
+            serde_json::from_slice(&std::fs::read(interfaces.join(provider.as_str()).join("interface.json")).unwrap()).unwrap();
+        let base = descriptor.copy_of.as_ref().expect("planned provider has an exact source");
+        let source = serde_json::from_slice(&std::fs::read(interfaces.join(base.as_str()).join("interface.json")).unwrap()).unwrap();
+        descriptor.inherit_driver_config_from(&source);
         let mut ctx = InterfaceLiftContext::unprivileged(provider.clone(), request.roots.registry_root.join("interface").join(provider.as_str()),Some(descriptor),request.roots.interface_private_state_root.join(provider.as_str()),
             root.join("ledger/movements.jsonl"),root.join("ledger/blobs"),root.join("ledger/ledger-index.sqlite"),
             BTreeMap::from([("run_records_root".into(), request.roots.run_records_root.clone())]),sender,Default::default());

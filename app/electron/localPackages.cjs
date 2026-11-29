@@ -3010,49 +3010,34 @@ async function copySnapshotFile(file, targetRoot) {
         || sha256Bytes(await fs.readFile(input.path)) !== input.sha256) throw new Error(`package configuration changed while copying '${input.path}'`);
     }
     const target = path.join(targetRoot, file.relative_path);
-    const linkImmutable = file.body === undefined
-      && !file.configuration_input
-      && process.platform === "linux"
-      && !file.relative_path.endsWith(".json");
-    let hardlinked = false;
-    if (linkImmutable) {
-      try {
-        await fs.link(file.path, target);
-        hardlinked = true;
-      } catch (error) {
-        if (error?.code !== "EXDEV" && error?.code !== "EPERM" && error?.code !== "EMLINK") throw error;
-      }
-    }
-    const clone = !hardlinked && file.body === undefined && process.platform !== "linux";
+    const clone = file.body === undefined && process.platform === "darwin";
     if (clone) {
       const parent = await fs.open(path.dirname(target), fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY | fsSync.constants.O_NOFOLLOW);
       try { require("./nativeFiles.cjs").cloneFile(source.fd, parent.fd, path.basename(target)); }
       finally { await parent.close(); }
     }
-    if (!hardlinked && !clone && file.body === undefined) {
+    if (!clone && file.body === undefined) {
       await fs.copyFile(file.path, target, fsSync.constants.COPYFILE_EXCL | fsSync.constants.COPYFILE_FICLONE);
     }
-    const openFlags = (hardlinked || clone || file.body === undefined)
+    const openFlags = (file.body === undefined)
       ? fsSync.constants.O_RDONLY | fsSync.constants.O_NOFOLLOW
       : "wx";
     const handle = await fs.open(target, openFlags, file.mode);
     try {
       if (file.body !== undefined) await handle.writeFile(file.body);
       const installed = await handle.stat();
-      if (!installed.isFile() || (!hardlinked && (installed.nlink !== 1 || (installed.dev === stat.dev && installed.ino === stat.ino)))) {
+      if (!installed.isFile() || installed.nlink !== 1 || (installed.dev === stat.dev && installed.ino === stat.ino)) {
         throw new Error(`local package copy is not isolated: ${target}`);
       }
-      if (!hardlinked) {
-        await handle.chmod(file.mode);
-        await handle.sync();
-      }
+      await handle.chmod(file.mode);
+      await handle.sync();
     } finally { await handle.close(); }
     const after = await source.stat();
     if (
       after.size !== stat.size
       || after.mode !== stat.mode
       || after.mtimeMs !== stat.mtimeMs
-      || (!hardlinked && after.ctimeMs !== stat.ctimeMs)
+      || after.ctimeMs !== stat.ctimeMs
     ) {
       throw new Error(`local package source changed while copying '${file.path}'`);
     }

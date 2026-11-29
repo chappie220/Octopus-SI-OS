@@ -47,7 +47,8 @@ function operatorChatIndexProjection(store) {
     return `${identity.turn_id}:${identity.item_id}:${eventKind}${discriminator}`;
   }
 
-  async function operatorChatRunIndex(projection) {
+  async function operatorChatRunIndex(projection, runId) {
+    if (runId) return buildOperatorChatRunIndex(projection, runId);
     const cached = projection.operatorChatRunIndexCache;
     if (cached && cached.generation === store.projectionGeneration) return cached.promise;
     const promise = buildOperatorChatRunIndex(projection);
@@ -63,7 +64,7 @@ function operatorChatIndexProjection(store) {
     return promise;
   }
 
-  async function buildOperatorChatRunIndex(projection) {
+  async function buildOperatorChatRunIndex(projection, requestedRunId) {
     const protocol = objectOrEmpty(projection.operatorChatProtocol);
     const inboundLabels = new Set([
       protocol.inputLabel,
@@ -76,7 +77,7 @@ function operatorChatIndexProjection(store) {
       stringValue(record.run_id),
       record,
     ]).filter(([runId]) => runId));
-    const byRun = new Map(arrayValue(scope.client_runs).map((row) => {
+    const byRun = new Map(arrayValue(scope.client_runs).filter((row) => !requestedRunId || row.run_id === requestedRunId).map((row) => {
       const runId = stringValue(row.run_id);
       return [runId, {
         runId,
@@ -96,7 +97,7 @@ function operatorChatIndexProjection(store) {
     }).filter(([runId, entry]) => runId && entry.chatInterfaceId));
     for (const row of arrayValue(scope.read_only_runs)) {
       const runId = stringValue(row.run_id);
-      if (!runId || byRun.has(runId)) continue;
+      if (!runId || byRun.has(runId) || (requestedRunId && runId !== requestedRunId)) continue;
       byRun.set(runId, {
         runId,
         record: recordsByRun.get(runId) ?? null,
@@ -119,7 +120,7 @@ function operatorChatIndexProjection(store) {
       "turn.stream",
       ...arrayValue(protocol.streamOutputLabels),
     ]);
-    const indexedRows = await operatorChatLedgerRows(projection, new Set(byRun.keys()));
+    const indexedRows = await operatorChatLedgerRows(projection, new Set(byRun.keys()), Boolean(requestedRunId));
     for (const [runId, entry] of byRun) {
       for (const row of indexedRows.get(runId) ?? []) {
         if (row.kind === "InterfaceArrival") {
@@ -145,8 +146,8 @@ function operatorChatIndexProjection(store) {
     return Array.from(byRun.values());
   }
 
-  async function operatorChatLedgerRows(projection, runIds) {
-    const indexed = await readIndexedOperatorChatLedgerRows(projection, runIds);
+  async function operatorChatLedgerRows(projection, runIds, fullHistory = false) {
+    const indexed = await readIndexedOperatorChatLedgerRows(projection, runIds, fullHistory);
     if (indexed) {
       projection.operatorChatStatusCursor = Math.max(
         projection.operatorChatStatusCursor,
@@ -165,16 +166,12 @@ function operatorChatIndexProjection(store) {
     ]));
   }
 
-  function appendBoundedChatRow(map, runId, row, maxRuns) {
+  function appendBoundedChatRow(map, runId, row) {
     if (!runId) return;
     let list = map.get(runId);
     if (!list) {
       list = [];
       map.set(runId, list);
-      if (maxRuns > 0 && map.size > maxRuns) {
-        const oldest = map.keys().next().value;
-        if (oldest !== undefined && oldest !== runId) map.delete(oldest);
-      }
     } else {
       map.delete(runId);
       map.set(runId, list);
@@ -187,12 +184,7 @@ function operatorChatIndexProjection(store) {
 
   function recordTailChatRow(state, row) {
     const runId = movementRunId(row);
-    if (!runId) return;
-    if (state.hydratedRuns.has(runId)) {
-      appendBoundedChatRow(state.rowsByRun, runId, row, 0);
-    } else {
-      appendBoundedChatRow(state.unhydratedTailByRun, runId, row, MAX_CACHED_CHAT_RUNS);
-    }
+    if (state.hydratedRuns.has(runId)) appendBoundedChatRow(state.rowsByRun, runId, row);
   }
 
   function evictOldestHydratedRuns(state, protectedRunIds) {
@@ -225,6 +217,7 @@ function operatorChatIndexProjection(store) {
       LIMIT ?`,
     );
     const queryWatermark = Math.min(index.watermark, state.nextSeq);
+    const hydrated = new Map();
     for (const runId of missingRunIds) {
       const descRows = statement.all(runId, queryWatermark, MAX_CACHED_CHAT_ROWS_PER_RUN);
       const rows = [];
@@ -233,20 +226,20 @@ function operatorChatIndexProjection(store) {
         if (indexedMovementRunId(row) !== runId) continue;
         rows.push(normalizeIndexedProjectionMovement(row, index.ledgerPath));
       }
-      const tailRows = state.unhydratedTailByRun.get(runId);
-      if (tailRows && tailRows.length > 0) {
-        for (const tailRow of tailRows) {
-          if (numberValue(tailRow.seq, -1) >= queryWatermark) rows.push(tailRow);
-        }
-        state.unhydratedTailByRun.delete(runId);
-      }
-      if (rows.length > MAX_CACHED_CHAT_ROWS_PER_RUN) {
-        rows.splice(0, rows.length - MAX_CACHED_CHAT_ROWS_PER_RUN);
-      }
+      hydrated.set(runId, rows);
+      await yieldToClient();
+    }
+    if (queryWatermark < state.nextSeq) {
+      const tail = await streamChatLedgerTail(index.ledgerPath, index.durableEndOffset, index.watermark, (row) => {
+        const runId = movementRunId(row);
+        if (row.seq < state.nextSeq && hydrated.has(runId)) appendBoundedChatRow(hydrated, runId, row);
+      });
+      if (!tail || tail.nextSeq < state.nextSeq) throw new Error("Chat ledger changed during cache hydration.");
+    }
+    for (const [runId, rows] of hydrated) {
       state.rowsByRun.delete(runId);
       state.rowsByRun.set(runId, rows);
       state.hydratedRuns.add(runId);
-      await yieldToClient();
     }
     evictOldestHydratedRuns(state, protectedRunIds);
   }
@@ -383,7 +376,6 @@ function operatorChatIndexProjection(store) {
         nextMovementSeq: index.watermark - 1,
         rowsByRun: new Map(),
         hydratedRuns: new Set(),
-        unhydratedTailByRun: new Map(),
       };
       await hydrateChatRunsFromIndex(index, nextState, [...requestedRunIds], requestedRunIds);
       const tail = await streamChatLedgerTail(
@@ -408,10 +400,13 @@ function operatorChatIndexProjection(store) {
     }
   }
 
-  async function readIndexedOperatorChatLedgerRows(projection, runIds) {
+  async function readIndexedOperatorChatLedgerRows(projection, runIds, fullHistory = false) {
     if (runIds.size === 0) return { rowsByRun: new Map(), nextMovementSeq: -1 };
     const state = await ensureChatLedgerState(projection, runIds);
     if (!state) return null;
+    if (fullHistory && [...runIds].some((runId) => state.rowsByRun.get(runId)?.length >= MAX_CACHED_CHAT_ROWS_PER_RUN)) {
+      return readCompleteChatRows(projection, runIds, -1);
+    }
     const rowsByRun = new Map([...runIds].map((runId) => [
       runId,
       [...(state.rowsByRun.get(runId) ?? [])],
@@ -420,6 +415,35 @@ function operatorChatIndexProjection(store) {
       rowsByRun,
       nextMovementSeq: state.nextMovementSeq,
     };
+  }
+
+  async function readCompleteChatRows(projection, runIds, afterSeq) {
+    const index = await openValidatedLedgerIndex(projection);
+    if (!index) return null;
+    try {
+      const statement = index.database.prepare(
+        `SELECT seq, lamport, recorded_at_unix_ms, trace, kind,
+                from_kind, from_id, to_kind, to_id, artifact_id, artifact_content,
+                runtime_run, runtime_checkpoint, runtime_interface
+         FROM movements WHERE runtime_run = ? AND seq > ? AND seq < ?
+           AND kind IN ('InterfaceArrival', 'InterfaceOutbound') ORDER BY seq`,
+      );
+      const rowsByRun = new Map();
+      for (const runId of runIds) {
+        const rows = [];
+        for (const row of statement.iterate(runId, afterSeq, index.watermark)) {
+          rows.push(normalizeIndexedProjectionMovement(row, index.ledgerPath));
+          if (rows.length % MAX_CACHED_CHAT_ROWS_PER_RUN === 0) await yieldToClient();
+        }
+        rowsByRun.set(runId, rows);
+      }
+      const tail = await streamChatLedgerTail(index.ledgerPath, index.durableEndOffset, index.watermark, (row) => {
+        if (numberValue(row.seq, -1) > afterSeq) rowsByRun.get(movementRunId(row))?.push(row);
+      });
+      return tail && { rowsByRun, nextMovementSeq: Math.max(afterSeq, tail.nextMovementSeq) };
+    } finally {
+      index.database.close();
+    }
   }
 
   async function readIndexedLedgerTail(ledgerPath, startOffset, expectedSeq, runIds) {
@@ -459,6 +483,10 @@ function operatorChatIndexProjection(store) {
   async function readIndexedOperatorChatLedgerDelta(projection, runIds, afterSeq) {
     const state = await ensureChatLedgerState(projection, runIds);
     if (!state) return null;
+    if ([...runIds].some((runId) => {
+      const rows = state.rowsByRun.get(runId);
+      return rows?.length >= MAX_CACHED_CHAT_ROWS_PER_RUN && numberValue(rows[0].seq, -1) > afterSeq;
+    })) return readCompleteChatRows(projection, runIds, afterSeq);
     const rowsByRun = new Map();
     for (const runId of runIds) {
       const rows = state.rowsByRun.get(runId);

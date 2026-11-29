@@ -12,11 +12,12 @@ function setSettledHashStoreHome(home) {
 }
 
 function fileStamp(stat) {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mode}:${stat.mtimeMs}`;
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mode}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
 function isSettledStat(stat, observedAtMs) {
-  return Number.isFinite(stat.mtimeMs) && observedAtMs - stat.mtimeMs >= SETTLED_WINDOW_MS;
+  return Number.isFinite(stat.mtimeMs) && Number.isFinite(stat.ctimeMs)
+    && observedAtMs - Math.max(stat.mtimeMs, stat.ctimeMs) >= SETTLED_WINDOW_MS;
 }
 
 function touchLru(map, key, value, maxEntries) {

@@ -40,7 +40,7 @@ function operatorChatMessagesProjection(store) {
 
   async function buildOperatorChatMessages(projection, runId) {
     const protocol = objectOrEmpty(projection.operatorChatProtocol);
-    const index = await store.operatorChatRunIndex(projection);
+    const index = await store.operatorChatRunIndex(projection, runId);
     const entry = index.find((candidate) => candidate.runId === runId);
     if (!entry) return [];
     if (!entry.writable) return operatorReadOnlyRunMessages(projection, entry, protocol);

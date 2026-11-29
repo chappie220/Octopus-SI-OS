@@ -68,6 +68,12 @@ function openSqliteLogStore(home, options = {}) {
       message TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_logs_source_id ON logs(source, id);
+    CREATE TABLE IF NOT EXISTS runtime_log_cursors (
+      path TEXT PRIMARY KEY,
+      identity TEXT NOT NULL,
+      offset INTEGER NOT NULL,
+      anchor TEXT NOT NULL
+    );
   `);
   try { fs.chmodSync(dbPath, 0o600); } catch {}
 
@@ -84,6 +90,11 @@ function openSqliteLogStore(home, options = {}) {
   const tailBySourceStmt = db.prepare(
     "SELECT id, ts_ms, source, level, message FROM logs WHERE source = ? ORDER BY id DESC LIMIT ?",
   );
+  const readCursor = db.prepare("SELECT identity, offset, anchor FROM runtime_log_cursors WHERE path = ?");
+  const writeCursor = db.prepare(`
+    INSERT INTO runtime_log_cursors(path, identity, offset, anchor) VALUES (?, ?, ?, ?)
+    ON CONFLICT(path) DO UPDATE SET identity = excluded.identity, offset = excluded.offset, anchor = excluded.anchor
+  `);
 
   // Reserve space for SQLite B-tree overhead + WAL so on-disk footprint stays strictly <= maxBytes.
   const payloadSoftLimit = Math.floor(maxBytes * 0.65);
@@ -139,7 +150,11 @@ function openSqliteLogStore(home, options = {}) {
     trackedBytes += rowBytes;
     writesSinceCheck += 1;
     bytesSinceCheck += rowBytes;
-    if (writesSinceCheck >= PRUNE_CHECK_INTERVAL || bytesSinceCheck >= checkByteInterval || trackedBytes > payloadSoftLimit) {
+    checkSizeCap();
+  }
+
+  function checkSizeCap() {
+    if (!db.isTransaction && (writesSinceCheck >= PRUNE_CHECK_INTERVAL || bytesSinceCheck >= checkByteInterval || trackedBytes > payloadSoftLimit)) {
       writesSinceCheck = 0;
       bytesSinceCheck = 0;
       enforceSizeCap(false);
@@ -151,6 +166,26 @@ function openSqliteLogStore(home, options = {}) {
     for (const line of lines) {
       if (line.length > 0) append(source, level, line);
     }
+  }
+
+  function ingestRuntimeChunk(file, previous, next, chunk) {
+    db.exec("BEGIN IMMEDIATE;");
+    try {
+      const current = readCursor.get(file);
+      if (current?.identity !== previous?.identity || current?.offset !== previous?.offset || current?.anchor !== previous?.anchor) {
+        db.exec("ROLLBACK;");
+        return false;
+      }
+      appendLines("runtime", "info", chunk);
+      writeCursor.run(file, next.identity, next.offset, next.anchor);
+      db.exec("COMMIT;");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK;");
+      trackedBytes = Number(sumBytesStmt.get()?.total ?? 0);
+      throw error;
+    }
+    checkSizeCap();
+    return true;
   }
 
   function readTail(limit = 200, source = null) {
@@ -176,6 +211,8 @@ function openSqliteLogStore(home, options = {}) {
     maxBytes,
     append,
     appendLines,
+    runtimeLogCursor: (file) => readCursor.get(file),
+    ingestRuntimeChunk,
     enforceSizeCap,
     readTail,
     diskUsageBytes,

@@ -1,0 +1,80 @@
+name: build-platforms
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: platform-build-${{ matrix.target }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential pkg-config libssl-dev libsqlite3-dev libasound2-dev
+      - name: Install client dependencies
+        run: npm ci --prefix app
+      - name: Test Agent server and target contracts
+        run: node --test app/scripts/test-agent-server.cjs app/scripts/test-cli-target.cjs
+      - name: Test ledger history and cache recovery
+        if: runner.os == 'Linux'
+        run: node --test app/scripts/test-indexed-ledger-projection.cjs
+      - name: Build WebUI
+        run: npm --prefix app run build
+      - name: Build CLI runtime
+        run: npm --prefix app run build:cli -- --target=${{ matrix.target }}
+      - name: Verify Linux runtime and WebUI
+        if: runner.os == 'Linux'
+        run: |
+          test -f app/dist/index.html
+          test -x app/build/cli/runtime/bin/octopus
+          test -x app/build/cli/runtime/bin/octopus-linux-process-authority
+          python3 app/scripts/test-large-ledger-startup.py --runtime-root app/build/cli/runtime
+      - name: Test Windows publication
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p octopus-file-storage --test windows_publication
+      - name: Build Windows desktop client
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm --prefix app run package:windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path app/dist/index.html) -or !(Test-Path app/build/cli/runtime/bin/octopus.exe)) {
+            throw 'Windows runtime or WebUI is missing'
+          }
+          if (!(Get-ChildItem app/build -Recurse -Filter Octopus.exe | Select-Object -First 1)) {
+            throw 'Windows desktop executable is missing'
+          }

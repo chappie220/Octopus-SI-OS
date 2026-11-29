@@ -443,6 +443,12 @@ function indexedLedgerProjection(store) {
           const row = markRowsSql[i];
           const normalized = normalizeIndexedProjectionMovement(row, index.ledgerPath);
           state.marks.push(normalized);
+        }
+        const admissions = index.database.prepare(
+          `SELECT DISTINCT runtime_run, mark FROM movements
+           WHERE kind = 'MarkOutcomeAdmitted' AND seq < ? AND runtime_run IS NOT NULL AND mark IS NOT NULL`,
+        );
+        for (const row of admissions.iterate(index.watermark)) {
           const runId = stringValue(row.runtime_run);
           const markId = stringValue(row.mark);
           if (runId && markId) state.outcomes.set(`${runId}\u0000${markId}`, "closed");
