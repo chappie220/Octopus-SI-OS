@@ -1,4 +1,4 @@
-module.exports = { applyOperatorInputRevision, assertPayloadInputCycleReady, assertPreparedOperatorPayloadSelection, loadOperatorTaskLifecycle, operatorInputRevisionPhases, operatorPayloadRunScope, operatorRevisionDeferred, planExistingProviderSelection, prepareOperatorPayloadArtifactBindings, runOperatorRevisionCommand, selectedProviderDescriptorContent, submitOperatorTurn };
+module.exports = { applyOperatorInputRevision, assertPayloadInputCycleReady, assertPreparedOperatorPayloadSelection, configureHomeModel, loadOperatorTaskLifecycle, operatorInputRevisionPhases, operatorPayloadRunScope, operatorRevisionDeferred, planExistingProviderSelection, prepareOperatorPayloadArtifactBindings, runOperatorRevisionCommand, selectedProviderDescriptorContent, submitOperatorTurn };
 
 const { spawn } = require("node:child_process");
 const fs = require("node:fs/promises");
@@ -14,6 +14,37 @@ const { planOperatorChatSurface } = require("./surfacePlanning.cjs");
 const { validatePlannedHostBindings } = require("./hostBindings.cjs");
 const { assertPublicationExpansion, canonicalJson, interfaceEndpoint, interfaceSocketIdentity, operatorContextArtifactBindings, operatorDoorHostSlots, operatorPayloadArtifactBindings, operatorSelectedWorkerEnvironmentKinds, operatorSurfaceRole, planOperatorChatTopology, plannedAdditionalRunWrites, plannedClientWrite, safeContractToken, validatePlannedRunRecord } = require("./topologyPlan.cjs");
 const { absolutePath, arrayValue, assertAdmitted, hydrateInterfaceDescriptorFromRegistry, nonNegativeInteger, numberValue, optionalServiceTier, randomToken, readJsonDocumentIfPresent, requiredArray, requiredFunction, requiredObject, requiredString, requiredTrimmedString, safeSegment, sha256Hex, stringValue } = require("./values.cjs");
+
+async function configureHomeModel(options, request) {
+  const config = await readConfig();
+  const octopusHome = absolutePath(options.octopusHome(), "octopusHome");
+  const runId = safeSegment(request.runId, "Home run");
+  return withRunAuthoringLock(runId, async () => {
+    const currentRunDocument = await readJsonDocumentIfPresent(path.join(await resolveRunRecordsRoot(octopusHome), `${runId}.json`));
+    if (!currentRunDocument) throw new Error("The Home run no longer exists.");
+    const record = currentRunDocument.value;
+    const { chatId, interfaceId: chatInterfaceId } = chatIdentityFromRunRecord(config, runId, record);
+    const providerChoiceInterfaceId = safeSegment(request.providerInterfaceId, "Home provider");
+    const { modelInterfaceId } = existingRunTopology(config, runId, record, chatInterfaceId, {
+      providerChoiceInterfaceId, clientSurfaceRole: "home",
+    });
+    if (request.chatInterfaceId !== chatInterfaceId) throw new Error("The selected Home has changed.");
+    const operatorMessageCheckpoint = activeOperatorMessageCheckpoint(record, runId, chatInterfaceId, modelInterfaceId, config.artifact_labels.message);
+    const conversationState = await readConversationState({
+      octopusHome, existing: record, runId, interfaceId: chatInterfaceId, operatorMessageCheckpoint,
+      terminalArtifactLabel: config.artifact_labels.terminal_output,
+      errorArtifactLabel: config.artifact_labels.error_output,
+      operatorMessageArtifactLabel: config.artifact_labels.message,
+    });
+    const { writes } = await planExistingProviderSelection(options, {
+      chatId, chatInterfaceId, clientSurfaceRole: "home", currentRunDocument, conversationState, runId,
+      providerChoiceInterfaceId, providerModel: requiredString(request.providerModel, "Home model"),
+      reasoningEffort: request.reasoningEffort, serviceTier: request.serviceTier,
+      expectedHomeModel: requiredString(request.expectedModel, "previous Home model"),
+    });
+    await commitClientWrites(writes, options);
+  });
+}
 
 async function submitOperatorTurn(options, request) {
   const config = await readConfig();
@@ -553,16 +584,25 @@ async function planExistingProviderSelection(options, input) {
     && (!requestedServiceTier || currentServiceTier === requestedServiceTier)
     && (!requestedReasoningEffort || currentReasoningEffort === requestedReasoningEffort)
   );
+  const configureHome = input.expectedHomeModel !== undefined;
+  if (configureHome) {
+    if (currentModel !== input.expectedHomeModel) throw new Error("The Home model changed. Refresh and select a model again.");
+    if (!providerSelectionChanged) return { writes: [] };
+    assertPayloadInputCycleReady(input.currentRunDocument.value, providerInterfaceId, input.conversationState,
+      "Wait for Home to finish the current turn before changing its model.");
+  } else if (input.clientSurfaceRole === "home" && providerSelectionChanged) {
+    throw new Error("The Home model changed. Refresh Home before sending again.");
+  }
   const sidecarPath = path.join(
     registryRoot,
     "interface",
     input.chatInterfaceId,
     "octopus_os.json",
   );
-  const retainedPhases = await operatorInputRevisionPhases(input.artifactRoot, input.messageId);
+  const retainedPhases = configureHome ? {} : await operatorInputRevisionPhases(input.artifactRoot, input.messageId);
   const retainedRevision = retainedPhases.definition || retainedPhases.rearm;
   const providerState = requiredObject(input.currentRunDocument.value.interface_state[providerInterfaceId], "provider authoring state");
-  const initialInput = input.currentRunDocument.value.status === "idle"
+  const initialInput = !configureHome && input.currentRunDocument.value.status === "idle"
     && providerState.pending_handoff === undefined
     && input.conversationState.operatorMessageCheckpointAdmitted === false;
   const unchanged = { writes: [], desiredInputs: null, rearm: false };
@@ -839,22 +879,22 @@ async function loadOperatorTaskLifecycle(options) {
   };
 }
 
-function assertPayloadInputCycleReady(record, providerInterfaceId, conversation) {
+function assertPayloadInputCycleReady(record, providerInterfaceId, conversation, message) {
   if (record.status !== "idle"
     || typeof conversation.operatorMessageCheckpointAdmitted !== "boolean"
     || typeof conversation.terminalAfterOperatorMessage !== "boolean"
     || (conversation.operatorMessageCheckpointAdmitted && !conversation.terminalAfterOperatorMessage)) {
-    throw new Error("Attachments can change after the task's current input has settled");
+    throw new Error(message ?? "Attachments can change after the task's current input has settled");
   }
   const state = requiredObject(record.interface_state?.[providerInterfaceId], "provider authoring state");
   nonNegativeInteger(state.authoring_generation, "provider authoring_generation");
   if (state.pending_handoff === undefined) {
-    if (conversation.operatorMessageCheckpointAdmitted) throw new Error("Attachment selection has no completed provider handoff evidence");
+    if (conversation.operatorMessageCheckpointAdmitted) throw new Error(message ?? "Attachment selection has no completed provider handoff evidence");
     return;
   }
   const pending = requiredObject(state.pending_handoff, "provider pending_handoff");
   if (pending.terminal !== true || (pending.context_publication !== undefined && pending.context_publication !== null)) {
-    throw new Error("Attachments can change after the provider has published its completed context");
+    throw new Error(message ?? "Attachments can change after the provider has published its completed context");
   }
 }
 

@@ -149,6 +149,10 @@ or the desktop client's **File → Connect to Agent Server…** menu. Both clien
 share the server's Home and tasks. See the [Agent server guide](docs/agent-server.md)
 for builds, server setup, and remote connections.
 
+On Windows, build the portable [Agent Server desktop client](docs/agent-server.md#windows).
+The Windows GUI connects to the server that owns your Home.
+See [Serve from Windows](docs/agent-server.md#serve-from-windows) for the native server launcher.
+
 ## How it works
 
 Two words carry the picture. **System** is everything Octopus can act on. **World** is everything else. They meet only at declared interfaces; there is no other route.

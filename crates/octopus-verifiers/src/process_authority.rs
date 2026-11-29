@@ -82,7 +82,7 @@ impl PreparedProcess {
         };
         #[cfg(not(target_os = "linux"))]
         command.current_dir(cwd);
-        Ok((command, move |error| {
+        Ok((command, move |error: std::io::Error| {
             #[cfg(target_os = "linux")]
             match diagnostics {
                 Ok(Some(diagnostics)) => crate::linux_process::describe_spawn_error(&diagnostics, error),
@@ -223,7 +223,10 @@ impl ProcessAuthority {
     ) -> Result<PreparedProcess, String> {
         let cwd = normalize_existing_directory(cwd)?;
         let executable = resolve_executable(declared_program, &cwd, search_path)?;
-        if self.sandbox_mode == octopus_descriptors::ProcessSandboxMode::Disabled || self.grants_whole_host() {
+        let windows_unconfined = cfg!(windows) &&
+            std::env::var_os("OCTOPUS_WINDOWS_UNSANDBOXED").is_some_and(|value| value == "1");
+        if self.sandbox_mode == octopus_descriptors::ProcessSandboxMode::Disabled
+            || self.grants_whole_host() || windows_unconfined {
             return Ok(PreparedProcess {
                 program: executable.clone(),
                 args: args.to_vec(),

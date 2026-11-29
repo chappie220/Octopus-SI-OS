@@ -15,6 +15,8 @@ const { inspectLocalPackageInstallation, recoverLocalPackageTransactions, regist
 const { recoverWorkspaceTransactions } = require("../electron/workspaceSetup.cjs");
 const { commitProjectionClientAuthoring } = require("../electron/clientWorkspaceAuthoring.cjs");
 const { createOperatorChatClientLoader } = require("../electron/operatorChatClientContract.cjs");
+const { openSqliteLogStore } = require("../electron/sqliteLogStore.cjs");
+const { setSettledHashStoreHome } = require("../electron/settledFileHashCache.cjs");
 
 const privateEnvironments = new WeakMap();
 const starts = new Map();
@@ -54,7 +56,7 @@ function resolveEnvironment(options = {}) {
   const sourceRegistry = absolute(options.sourceRegistry ?? merged.OCTOPUS_SOURCE_REGISTRY ?? path.join(installationRoot, "registry"), "source registry");
   const repoInstallation = installationRoot === repoRoot;
   const runtimeBinary = absolute(options.runtimeBinary ?? merged.OCTOPUS_RUNTIME_BIN
-    ?? path.join(installationRoot, ...(repoInstallation ? ["target", "release"] : ["bin"]), "octopus"), "runtime binary");
+    ?? path.join(installationRoot, ...(repoInstallation ? ["target", "release"] : ["bin"]), process.platform === "win32" ? "octopus.exe" : "octopus"), "runtime binary");
   if (runtimeBinary.split(path.sep).some((part, index, parts) => part === "debug" && parts[index - 1] === "target")) {
     throw new Error("The terminal client requires a release runtime; target/debug is not supported.");
   }
@@ -83,8 +85,9 @@ function resolveEnvironment(options = {}) {
     PATH: [path.dirname(runtimeBinary), path.join(installationRoot, "bin"), merged.PATH ?? ""].join(path.delimiter),
   };
   const endpoint = normalizedEndpoint(options.endpoint ?? merged.OCTOPUS_APP_LISTEN ?? "", home, "world_operator_chat");
-  if (!endpoint.startsWith("unix://")) throw new Error("The local terminal client requires a Unix runtime endpoint.");
-  requireSocketLength(endpoint.slice(7));
+  const localProtocol = process.platform === "win32" ? "pipe://" : "unix://";
+  if (!endpoint.startsWith(localProtocol)) throw new Error(`The local terminal client requires a ${localProtocol} runtime endpoint.`);
+  if (process.platform !== "win32") requireSocketLength(endpoint.slice(7));
   const result = {
     home, repoRoot, installationRoot, sourceRegistry, runtimeBinary, launchEnv, endpoint, packageRoots,
     codexHome, codexBinary, logPath: path.join(home, "client", "logs", "runtime-terminal.log"),
@@ -96,12 +99,23 @@ function resolveEnvironment(options = {}) {
   delete childEnv.OCTOPUS_TURNSTILE_SECRET_KEY;
   delete childEnv.OCTOPUS_APP_LISTEN;
   if (options.endpoint || merged.OCTOPUS_APP_LISTEN) childEnv.OCTOPUS_APP_LISTEN = endpoint;
-  privateEnvironments.set(result, { childEnv, configuredEndpoint: Boolean(options.endpoint || merged.OCTOPUS_APP_LISTEN) });
+  privateEnvironments.set(result, {
+    childEnv,
+    configuredEndpoint: Boolean(options.endpoint || merged.OCTOPUS_APP_LISTEN),
+    agentServerConfiguration: {
+      publicOrigin: merged.OCTOPUS_AGENT_PUBLIC_ORIGIN,
+      administratorUsername: merged.OCTOPUS_CLIENT_ADMIN_USERNAME,
+      administratorSecret: merged.OCTOPUS_CLIENT_ADMIN_SECRET,
+      turnstileSiteKey: merged.OCTOPUS_TURNSTILE_SITE_KEY,
+      turnstileSecret: merged.OCTOPUS_TURNSTILE_SECRET_KEY,
+    },
+  });
   return result;
 }
 
 function createEnvironment(options = {}) {
   const resolved = resolveEnvironment(options);
+  setSettledHashStoreHome(resolved.home);
   let account = null;
   let statusProjection = null;
   let signInHandler = options.openExternal ?? options.ui?.openExternal;
@@ -201,7 +215,7 @@ async function status(environment, options = {}, currentProjection) {
   result.workspaceConfigured = true;
   result.endpoint = privateEnvironments.get(environment)?.configuredEndpoint
     ? environment.endpoint : normalizedEndpoint("", environment.home, interfaceId);
-  requireSocketLength(result.endpoint.slice(7));
+  if (process.platform !== "win32") requireSocketLength(result.endpoint.slice(7));
   result.clientReady = await socketAccepts(result.endpoint.slice(7), options.probeTimeoutMs ?? 250);
   result.ready = result.runtimeReady && result.clientReady;
   result.reason = result.clientReady ? null : `Home interface '${interfaceId}' is not accepting connections yet.`;
@@ -445,7 +459,8 @@ async function launchRuntime(environment, options) {
     await recoverStoppedTransactions(environment, host, options.signal);
     assertNotAborted(options.signal);
     await fsp.mkdir(path.dirname(environment.logPath), { recursive: true, mode: 0o700 });
-    await rotateRuntimeLogIfOversized(environment.logPath);
+    await rotateRuntimeLogIfOversized(environment.logPath, environment.home);
+    try { openSqliteLogStore(environment.home).append("runtime", "info", `Starting ${environment.runtimeBinary} up`); } catch {}
     const log = await fsp.open(environment.logPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW, 0o600);
     try {
       const stat = await log.stat();
@@ -528,10 +543,45 @@ function projectionStore(environment, { onChange } = {}) {
   });
 }
 
-const RUNTIME_LOG_MAX_BYTES = 10 * 1024 * 1024;
-const RUNTIME_LOG_TAIL_BYTES = 1024 * 1024;
+const RUNTIME_LOG_MAX_BYTES = 4 * 1024 * 1024;
+const RUNTIME_LOG_TAIL_BYTES = 256 * 1024;
 
-async function rotateRuntimeLogIfOversized(logPath) {
+async function ingestRuntimeLogIntoSqlite(home, logPath) {
+  let stat;
+  try {
+    stat = await fsp.lstat(logPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0) return;
+  const maxRead = Math.min(stat.size, RUNTIME_LOG_MAX_BYTES);
+  const start = Math.max(0, stat.size - maxRead);
+  const buf = Buffer.alloc(maxRead);
+  const src = await fsp.open(logPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  let bytesRead = 0;
+  try {
+    ({ bytesRead } = await src.read(buf, 0, maxRead, start));
+  } finally {
+    await src.close();
+  }
+  if (bytesRead > 0) {
+    try {
+      const logStore = openSqliteLogStore(home);
+      logStore.appendLines("runtime", "info", buf.subarray(0, bytesRead).toString("utf8"));
+    } catch {}
+  }
+  if (stat.size >= RUNTIME_LOG_MAX_BYTES) {
+    const keepBytes = Math.min(bytesRead, RUNTIME_LOG_TAIL_BYTES);
+    await fsp.writeFile(logPath, buf.subarray(bytesRead - keepBytes, bytesRead), { mode: 0o600 });
+  }
+}
+
+async function rotateRuntimeLogIfOversized(logPath, home = null) {
+  if (home) {
+    await ingestRuntimeLogIntoSqlite(home, logPath);
+    return;
+  }
   let stat;
   try {
     stat = await fsp.lstat(logPath);
@@ -548,9 +598,7 @@ async function rotateRuntimeLogIfOversized(logPath) {
   } finally {
     await src.close();
   }
-  const rotatedPath = `${logPath}.1`;
-  await fsp.writeFile(rotatedPath, tail, { mode: 0o600 });
-  await fsp.truncate(logPath, 0);
+  await fsp.writeFile(logPath, tail, { mode: 0o600 });
 }
 
 function readEnvironmentFile(file) {
@@ -594,6 +642,10 @@ function environmentValue(environment, key) {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
+function agentServerConfiguration(environment) {
+  return privateEnvironments.get(environment).agentServerConfiguration;
+}
+
 function requireExecutable(file, label, environment = null) {
   try {
     const stat = fs.statSync(file);
@@ -634,4 +686,4 @@ function positiveTimeout(value) {
 function assertNotAborted(signal) { if (signal?.aborted) { const error = new Error("Terminal operation cancelled; any shared runtime already started remains running."); error.code = "ABORT_ERR"; throw error; } }
 function runtimeError(message, environment) { const error = new Error(`${message} Runtime log: ${environment.logPath}`); error.logPath = environment.logPath; return error; }
 
-module.exports = { taskRetirementBarrier, resolveEnvironment, createEnvironment, status, start, startForeground, runRuntimeCommand, projectionStore, requireDistribution, environmentValue };
+module.exports = { taskRetirementBarrier, resolveEnvironment, createEnvironment, status, start, startForeground, runRuntimeCommand, projectionStore, requireDistribution, environmentValue, agentServerConfiguration, ingestRuntimeLogIntoSqlite };

@@ -1607,6 +1607,15 @@ export type OctopusApplicationPrivateConfigurationOutcome = {
 
 export type OctopusOsWorkspaceMutationRequest =
   | {
+      action: "configure_home_model";
+      runId: string;
+      providerInterfaceId: string;
+      expectedModel: string;
+      providerModel: string;
+      reasoningEffort: string;
+      serviceTier: string;
+    }
+  | {
       action: "initialize_workspace";
       agentPresets?: import("./onboarding/workspaceSetup").WorkspaceAgentPresetChoice[];
       operationId: string;

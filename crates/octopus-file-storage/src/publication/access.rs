@@ -18,7 +18,7 @@ pub struct FilePublicationAccess {
 pub fn publication_ancestor_directories(path: &Path) -> io::Result<Vec<PathBuf>> {
     namespace::validate_absolute(path)?;
     let mut directories = BTreeSet::new();
-    for parent in path.parent().into_iter().flat_map(Path::ancestors) {
+    for parent in path.parent().into_iter().flat_map(Path::ancestors).filter(|path| path.is_absolute()) {
         directories.insert(parent.to_path_buf());
         directories.insert(parent.join(COORDINATION_DIRECTORY));
         directories.insert(parent.join(COORDINATION_DIRECTORY).join("history"));
@@ -34,7 +34,7 @@ pub fn file_publication_access(path: &Path) -> io::Result<FilePublicationAccess>
     let history = history::file_access(path)?;
     let mut directories: BTreeSet<_> = history.ancestors.into_iter().collect();
     if history.writable_parent {
-        directories.extend(path.parent().unwrap().ancestors().map(Path::to_path_buf));
+        directories.extend(path.parent().unwrap().ancestors().filter(|path| path.is_absolute()).map(Path::to_path_buf));
     }
     let mut directory_reads = directories.clone();
     let mut file_reads: BTreeSet<_> = history.files.into_iter().map(PublicationFileSelector::Exact).collect();

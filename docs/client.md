@@ -494,6 +494,18 @@ describe small widgets and workspace views as validated JSON. Test can watch
 local documents; Administrator reads stable documents from runtime projection
 evidence. A client widget cannot grant itself tool or runtime access.
 
+## Client settings
+
+Use **Settings → General → Home model** to choose a model offered by Home's
+current provider. Save the choice after the current reply settles. The
+selection is stored with Home on the server and applies across connected
+clients. To enable the setting for an existing Home, update the distribution,
+stop the Agent Server, run `octopus application repair world_operator_chat`
+against the same Home, and start the server again.
+
+**Settings → General → Interface language** offers English, Simplified Chinese,
+and the system default. The preference follows the client profile.
+
 ## Cost and local data
 
 Octopus is MIT-licensed and has no paid Octopus tier in this preview. You supply

@@ -697,18 +697,24 @@ function safeContractToken(value, field) {
 }
 
 function interfaceEndpoint(octopusHome, interfaceId) {
-  return `unix://${interfaceSocketPath(octopusHome, interfaceId)}`;
+  return `${process.platform === "win32" ? "pipe" : "unix"}://${interfaceSocketPath(octopusHome, interfaceId)}`;
 }
 
 function interfaceSocketPath(octopusHome, interfaceId) {
-  return path.join(
+  const socket = path.join(
     octopusHome,
     "app-server-control",
     `${crypto.createHash("sha256").update(safeSegment(interfaceId, "interfaceId")).digest("hex").slice(0, 24)}.sock`,
   );
+  if (process.platform === "win32") {
+    const identity = socket.replace(/^\\\\\?\\/, "").replaceAll("/", "\\").toLowerCase();
+    return `\\\\.\\pipe\\octopus-interface-${crypto.createHash("sha256").update(identity).digest("hex").slice(0, 24)}`;
+  }
+  return socket;
 }
 
 async function interfaceSocketIdentity(octopusHome, interfaceId) {
+  if (process.platform === "win32") return null;
   let stat;
   try { stat = await fs.lstat(interfaceSocketPath(octopusHome, interfaceId), { bigint: true }); }
   catch (error) {

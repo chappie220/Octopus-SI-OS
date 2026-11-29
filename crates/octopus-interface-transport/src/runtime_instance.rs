@@ -1,15 +1,15 @@
 use std::io;
 use std::path::Path;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::fs::{File, Metadata};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::path::{Component, PathBuf};
 
 pub struct RuntimeInstanceLock {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     directories: Vec<(PathBuf, File)>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     file: File,
 }
 
@@ -48,7 +48,44 @@ impl RuntimeInstanceLock {
             guard.directories.last().unwrap().1.sync_all()?;
             Ok(guard)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            if !home.is_absolute() || home.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir)) {
+                return Err(invalid("runtime ownership requires an absolute normalized Home"));
+            }
+            let parent = home.join("state");
+            let mut directories = Vec::new();
+            for path in parent.ancestors().collect::<Vec<_>>().into_iter().rev().filter(|path| path.has_root()) {
+                if !path.try_exists()? {
+                    match std::fs::create_dir(path) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                let handle = std::fs::OpenOptions::new().access_mode(0)
+                    .share_mode(0x3).custom_flags(0x0220_0000).open(path)?;
+                let metadata = handle.metadata()?;
+                if !metadata.is_dir() || is_reparse_point(&metadata) {
+                    return Err(invalid("runtime ownership parent is not a regular directory"));
+                }
+                directories.push((path.to_path_buf(), handle));
+            }
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+                .share_mode(0x3).custom_flags(0x0020_0000).open(parent.join("runtime-instance.lock"))?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || is_reparse_point(&metadata) {
+                return Err(invalid("runtime ownership lock is not a regular file"));
+            }
+            fs2::FileExt::try_lock_exclusive(&file).map_err(|error| {
+                if error.raw_os_error() == Some(33) { io::Error::new(io::ErrorKind::WouldBlock, error) } else { error }
+            })?;
+            let guard = Self { directories, file };
+            guard.verify()?;
+            Ok(guard)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = home;
             Err(io::Error::new(io::ErrorKind::Unsupported, "exact runtime ownership requires native file identity"))
@@ -71,7 +108,22 @@ impl RuntimeInstanceLock {
             }
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            for (path, handle) in &self.directories {
+                let named = std::fs::symlink_metadata(path)?;
+                if !named.is_dir() || is_reparse_point(&named) || !handle.metadata()?.is_dir() {
+                    return Err(invalid("runtime ownership parent changed while held"));
+                }
+            }
+            let path = self.directories.last().unwrap().0.join("runtime-instance.lock");
+            let named = std::fs::symlink_metadata(path)?;
+            if !named.is_file() || is_reparse_point(&named) || !self.file.metadata()?.is_file() {
+                return Err(invalid("runtime ownership lock changed while held"));
+            }
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Err(io::Error::new(io::ErrorKind::Unsupported, "exact runtime ownership requires native file identity"))
         }
@@ -110,5 +162,11 @@ fn create_directory(parent: &File, name: &std::ffi::OsStr) -> io::Result<()> {
     parent.sync_all()
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
+fn is_reparse_point(metadata: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(any(unix, windows))]
 fn invalid(message: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }

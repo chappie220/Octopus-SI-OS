@@ -27,16 +27,18 @@ impl TreeFiles {
                 Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
                 Err(error) => return Err(error),
             };
-            if metadata.is_file() && FileIdentity::of(&metadata)? == *expected {
+            if metadata.is_file() && FileIdentity::of_path(path, &metadata)? == *expected {
                 files.entry(expected.clone()).or_insert_with(|| path.clone());
             }
         }
         let mut held = Vec::new();
         for (identity, path) in files {
             let file = HeldFile::existing(path, true, false, wait)?;
-            if FileIdentity::of(&file.file.metadata()?)? != identity { return Err(invalid("directory member changed while its inode lock was acquired")); }
+            if file.identity != identity { return Err(invalid("directory member changed while its inode lock was acquired")); }
             held.push(file);
         }
+        #[cfg(windows)]
+        for file in &mut held { file.keep_only_namespace_lock(); }
         Ok(Self { held })
     }
 
@@ -97,16 +99,18 @@ impl NamespaceGuard {
         for (requested, exclusive) in requests {
             validate_absolute(requested)?;
             *desired.entry(requested.clone()).or_insert(false) |= *exclusive;
-            for ancestor in requested.ancestors().skip(1) { desired.entry(ancestor.to_path_buf()).or_insert(false); }
+            for ancestor in requested.ancestors().skip(1).filter(|path| path.is_absolute()) {
+                desired.entry(ancestor.to_path_buf()).or_insert(false);
+            }
         }
         for (requested, exclusive) in desired {
             let requested = normalize(&requested)?;
             let existing = requested.ancestors().find(|path| path.is_dir())
                 .ok_or_else(|| invalid("publication namespace has no existing directory"))?;
-            for path in existing.ancestors() {
+            for path in existing.ancestors().filter(|path| path.is_absolute()) {
                 let metadata = std::fs::symlink_metadata(path)?;
                 if !metadata.is_dir() { return Err(invalid("publication ancestor is not a real directory")); }
-                let identity = FileIdentity::of(&metadata)?;
+                let identity = FileIdentity::of_path(path, &metadata)?;
                 names.insert(path.to_path_buf(), identity.clone());
                 let mode = exclusive && path == existing;
                 let entry = identities.entry(identity).or_insert_with(|| (path.to_path_buf(), false));
@@ -116,6 +120,8 @@ impl NamespaceGuard {
         }
         let mut held = Vec::new();
         for (path, exclusive) in identities.into_values() { held.push(HeldFile::existing(path, exclusive, true, wait)?); }
+        #[cfg(windows)]
+        for file in &mut held { file.keep_only_namespace_lock(); }
         let guard = Self { held, retired: Vec::new(), names };
         guard.verify()?;
         Ok(guard)
@@ -125,7 +131,7 @@ impl NamespaceGuard {
         for held in &self.held { held.verify()?; }
         for (path, identity) in &self.names {
             let metadata = std::fs::symlink_metadata(path)?;
-            if !metadata.is_dir() || FileIdentity::of(&metadata)? != *identity {
+            if !metadata.is_dir() || FileIdentity::of_path(path, &metadata)? != *identity {
                 return Err(invalid("publication ancestry changed while held"));
             }
         }

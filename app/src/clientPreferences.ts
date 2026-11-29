@@ -16,6 +16,7 @@ export type WorkerEnvironmentDefaultPanel = "auto" | "browser" | "changes";
 export type IncomingAudioArtifactBehavior = "ask" | "play" | "never";
 export type DictationProvider = "codex";
 export type TechnicalDetailLevel = "detailed" | "concise";
+export type ClientLanguage = "system" | "en" | "zh-CN";
 
 export type DictationHistoryEntry = Readonly<{
   id: string;
@@ -30,6 +31,7 @@ export type DictationDictionaryEntry = Readonly<{
 }>;
 
 export type ClientPreferences = Readonly<{
+  language: ClientLanguage;
   sendShortcut: SendShortcut;
   showInternalRuns: boolean;
   startupSurfaceId: string;
@@ -80,6 +82,7 @@ export const clientSettingsSections = [
 ] as const;
 
 export const defaultClientPreferences: ClientPreferences = Object.freeze({
+  language: "system",
   sendShortcut: "enter",
   showInternalRuns: false,
   startupSurfaceId: "voice",
@@ -224,6 +227,7 @@ function normalizePreferences(value: unknown, transientSearch = ""): ClientPrefe
   const rawSendShortcut = rawCandidate.sendShortcut;
 
   return Object.freeze({
+    language: normalizeChoice(candidate.language, ["system", "en", "zh-CN"] as const, "system"),
     sendShortcut: normalizeChoice(
       rawSendShortcut === "cmd-enter" ? "cmd-always" : rawSendShortcut,
       sendShortcuts,
@@ -480,6 +484,15 @@ export function useClientPreferences(): ClientPreferences {
     (subscriber) => subscribeClientPreferences(store, subscriber),
     () => store.current,
     () => defaultClientPreferences,
+  );
+}
+
+export function useClientLanguagePreference(): ClientLanguage {
+  const store = useContext(ClientPreferencesContext) ?? clientPreferencesStore("live");
+  return useSyncExternalStore(
+    (subscriber) => subscribeClientPreferences(store, subscriber),
+    () => store.current.language,
+    () => defaultClientPreferences.language,
   );
 }
 

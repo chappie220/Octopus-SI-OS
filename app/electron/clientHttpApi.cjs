@@ -8,6 +8,7 @@ const WEB_WORKSPACE_ACTIONS = new Set([
   "create_project", "delete_project", "update_project_presentation",
   "create_agent_template", "configure_agent_template", "delete_agent_template",
   "rename_task", "set_task_archived", "delete_task",
+  "configure_home_model",
 ]);
 
 function createClientHttpApi({ route, environment, agentLogin, secure = false }) {
@@ -35,7 +36,7 @@ function createClientHttpApi({ route, environment, agentLogin, secure = false })
     clientPath: () => path.join(registryRoot, "interface", "world_operator_chat", "client.cjs"),
   });
   const access = createClientAccessController(environment ? {
-    administratorSecret: process.env.OCTOPUS_CLIENT_ADMIN_SECRET,
+    administratorSecret: agentLogin.administratorSecret,
     administratorUsername: agentLogin.administratorUsername,
     openAccess: false,
     labEnabled: false,

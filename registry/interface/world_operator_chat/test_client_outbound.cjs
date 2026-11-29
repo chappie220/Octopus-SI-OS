@@ -14,7 +14,7 @@ const { interfaceSocketPath, interfaceSocketIdentity } = require("./client/topol
 const { waitForInterfaceSocket } = require("./client/publication.cjs");
 const { readLedgerOperatorRows } = require("./client/artifactBatches.cjs");
 const { assertPayloadInputCycleReady, assertPreparedOperatorPayloadSelection, prepareOperatorPayloadArtifactBindings,
-  selectedProviderDescriptorContent } = require("./client/operatorTurns.cjs");
+  planExistingProviderSelection, selectedProviderDescriptorContent } = require("./client/operatorTurns.cjs");
 const { operatorMessageRequestDigest, readOrCreateOperatorMessageIntent } = require("./client/messageAdmission.cjs");
 const { assertProviderModelCatalogActiveRoute, providerOperationRequestCoordinates } = require("./client/providerRoutes.cjs");
 const { existingRunSubmission } = require("./client/conversation.cjs");
@@ -26,6 +26,7 @@ const { readOpenOperatorTurnStreamTail, selectOperatorTurnStreamEvents, streamId
 const { watchLedgerChange } = require("./client/liveCursors.cjs");
 const {
   assertGenericOperatorChatArtifactAllowed,
+  configureHomeModel,
   loginProviderAccount,
   planOperatorChatSurface,
   readOperatorChatArtifacts,
@@ -1242,6 +1243,53 @@ test("existing private provider selection adopts exact formed models without imp
   assert.equal(selected.interface_driver_config.private_config.reasoning_effort, "ultra");
   assert.equal(selected.interface_driver_config.private_config.task_private_state, "preserve-me");
   assert.deepEqual(selected.interface_driver_config.transport, current.interface_driver_config.transport);
+});
+
+test("a saved Home model updates the exact provider and rejects a stale turn selection", async (t) => {
+  const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "octopus-home-model-"));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  const fixture = await createAuthoringFixture(root);
+  const run = activeRun();
+  run.status = "idle";
+  run.interface_state[ACTIVE_CLIENT].client_surface_role = "home";
+  const runPath = path.join(fixture.runsRoot, `${ACTIVE_RUN}.json`);
+  await writeAuthoringFixtureJson(runPath, run);
+  await writeActiveProviderRegistry(fixture.registryRoot);
+  const descriptor = path.join(fixture.registryRoot, "interface", ACTIVE_PROVIDER, "interface.json");
+  const sidecar = path.join(fixture.registryRoot, "interface", ACTIVE_CLIENT, "octopus_os.json");
+  await writeAuthoringFixtureJson(sidecar, { authoring_profile: { door_host_slots: {} } });
+  await installFakeTopologyTransport(fixture.options.installationRoot(), `
+    if (process.argv[2] === "--inspect-input-payloads") {
+      process.stdout.write(JSON.stringify({ selected_payloads: [] }));
+      return;
+    }
+    const file = ${JSON.stringify(descriptor)};
+    const before = fs.readFileSync(file);
+    const next = JSON.parse(before);
+    next.interface_policy = { values: {}, variables: {} };
+    process.stdout.write(JSON.stringify({
+      run_id: ${JSON.stringify(ACTIVE_RUN)}, chat_interface_id: ${JSON.stringify(ACTIVE_CLIENT)},
+      model_interface_id: next.id, worker_interface_id: request.existing_run_record.worker,
+      model: request.model, reasoning_effort: request.reasoning_effort, service_tier: request.service_tier,
+      expected_before_hash_algorithm: "sha256", authoring_profile: { door_host_slots: {} },
+      required_interface_ids: [], required_tool_ids: [], removals: [], run_writes: [],
+      run_record_content: JSON.stringify(request.existing_run_record),
+      interface_writes: [{ path: file, tag: "provider", content: JSON.stringify(next),
+        expected_before_hash: crypto.createHash("sha256").update(before).digest("hex") }],
+    }));
+  `);
+  const choice = { runId: ACTIVE_RUN, chatInterfaceId: ACTIVE_CLIENT, providerInterfaceId: "world_provider_codex",
+    expectedModel: "gpt-5.6-sol", providerModel: "gpt-5.6-terra", reasoningEffort: "high", serviceTier: "default" };
+  await configureHomeModel(fixture.options, choice);
+  const saved = await fs.promises.readFile(descriptor, "utf8");
+  assert.equal(JSON.parse(saved).interface_driver_config.private_config.model, choice.providerModel);
+  assert.deepEqual(JSON.parse(await fs.promises.readFile(runPath, "utf8")), run);
+  await assert.rejects(configureHomeModel(fixture.options, choice), /Home model changed/);
+  await assert.rejects(planExistingProviderSelection(fixture.options, {
+    currentRunDocument: { value: run }, chatInterfaceId: ACTIVE_CLIENT,
+    clientSurfaceRole: "home", providerModel: choice.expectedModel,
+  }), /Home model changed/);
+  assert.equal(await fs.promises.readFile(descriptor, "utf8"), saved);
 });
 
 test("provider catalog uses authored output ownership after a label-specific reply", () => {

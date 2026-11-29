@@ -4741,6 +4741,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "octopus-azure-auth"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "octopus-interfaces",
+ "octopus-secrets",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "octopus-browser-session-env"
 version = "0.1.0"
 dependencies = [
@@ -5060,6 +5073,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5589,6 +5603,16 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "octopus-provider-credential-pool"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -6162,6 +6186,41 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "octopus-world-provider-openai-compatible"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "futures",
+ "octopus-app-server",
+ "octopus-app-server-interface",
+ "octopus-azure-auth",
+ "octopus-context-collections",
+ "octopus-descriptors",
+ "octopus-interface-transport",
+ "octopus-interfaces",
+ "octopus-ledger",
+ "octopus-ledger-store",
+ "octopus-model-context-render",
+ "octopus-operator-chat-client",
+ "octopus-provider-credential-pool",
+ "octopus-run-authoring",
+ "octopus-runtime",
+ "octopus-secrets",
+ "octopus-system-room-env",
+ "octopus-tool-handlers",
+ "octopus-tool-registry",
+ "octopus-worker-env",
+ "octopus-world-pyecho-life-runtime",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
 ]
 
 [[package]]

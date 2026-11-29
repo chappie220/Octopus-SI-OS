@@ -11,9 +11,50 @@ pub(super) struct NodeState {
     changed: (i64, i64),
 }
 
-#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+#[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))]
 fn unsupported() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "directory publication requires native descriptor-relative traversal")
+}
+
+#[cfg(windows)]
+pub(super) fn open_windows(path: &Path, directory: bool) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || if directory { !metadata.is_dir() } else { !metadata.is_file() } {
+        return Err(invalid("publication entry is a reparse point or has a different filesystem type"));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(super) fn file_identity(file: &File) -> io::Result<FileIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let information = unsafe { information.assume_init() };
+    Ok(FileIdentity { device: information.dwVolumeSerialNumber.into(),
+        inode: (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow) })
+}
+
+#[cfg(windows)]
+fn directory_handle_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut buffer = vec![0u16; 32768];
+    let count = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), buffer.len() as u32, 0) } as usize;
+    if count == 0 { return Err(io::Error::last_os_error()); }
+    if count >= buffer.len() { return Err(invalid("publication directory path exceeds its bound")); }
+    let path = PathBuf::from(OsString::from_wide(&buffer[..count]));
+    if file_identity(file)? != file_identity(&open_windows(&path, true)?)? {
+        return Err(invalid("publication directory no longer retains its original identity"));
+    }
+    Ok(path)
 }
 
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
@@ -36,7 +77,8 @@ pub(super) fn child(parent: &File, value: &OsStr, directory: bool) -> io::Result
         }
         Ok(file)
     }
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))] {
+    #[cfg(windows)] { open_windows(&directory_handle_path(parent)?.join(value), directory) }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))] {
         let _ = (parent, value, directory); Err(unsupported())
     }
 }
@@ -54,12 +96,20 @@ pub(super) fn directory(path: &Path) -> io::Result<File> {
         }
         Ok(held)
     }
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))] { let _ = path; Err(unsupported()) }
+    #[cfg(windows)]
+    {
+        let mut directories = Vec::new();
+        for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev().filter(|p| p.has_root()) {
+            directories.push(open_windows(ancestor, true)?);
+        }
+        directories.pop().ok_or_else(|| invalid("publication directory has no absolute root"))
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))] { let _ = path; Err(unsupported()) }
 }
 
 pub(super) fn pinned_directory(path: &Path, identity: &FileIdentity) -> io::Result<File> {
     let directory = directory(path)?;
-    if FileIdentity::of(&directory.metadata()?)? != *identity {
+    if FileIdentity::of_file(&directory)? != *identity {
         return Err(invalid("descriptor-relative directory differs from its held identity"));
     }
     Ok(directory)
@@ -84,7 +134,19 @@ pub(super) fn state(parent: &File, value: &OsStr) -> io::Result<NodeState> {
             mode: state.st_mode as u32 & 0o7777, bytes: u64::try_from(state.st_size).map_err(|_| invalid("filesystem entry has negative size"))?,
             modified: (state.st_mtime as i64, state.st_mtime_nsec as i64), changed: (state.st_ctime as i64, state.st_ctime_nsec as i64) })
     }
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))] { let _ = (parent, value); Err(unsupported()) }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let path = directory_handle_path(parent)?.join(value);
+        let metadata = std::fs::symlink_metadata(&path)?;
+        let file = open_windows(&path, metadata.is_dir())?;
+        let metadata = file.metadata()?;
+        Ok(NodeState { identity: file_identity(&file)?,
+            kind: if metadata.is_dir() { DirectoryEntryKind::Directory } else { DirectoryEntryKind::File },
+            mode: 0, bytes: metadata.len(), modified: (metadata.last_write_time() as i64, 0),
+            changed: (metadata.creation_time() as i64, 0) })
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))] { let _ = (parent, value); Err(unsupported()) }
 }
 
 pub(super) fn link_target(parent: &File, value: &OsStr) -> io::Result<Vec<u8>> {
@@ -100,7 +162,8 @@ pub(super) fn link_target(parent: &File, value: &OsStr) -> io::Result<Vec<u8>> {
             bytes.resize(bytes.len() * 2, 0);
         }
     }
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))] { let _ = (parent, value); Err(unsupported()) }
+    #[cfg(windows)] { let _ = (parent, value); Err(invalid("Windows publication does not admit reparse points")) }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))] { let _ = (parent, value); Err(unsupported()) }
 }
 
 pub(super) fn names(directory: &File, limit: usize) -> io::Result<Vec<OsString>> {
@@ -137,5 +200,15 @@ pub(super) fn names(directory: &File, limit: usize) -> io::Result<Vec<OsString>>
         names.sort();
         Ok(names)
     }
-    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))] { let _ = (directory, limit); Err(unsupported()) }
+    #[cfg(windows)]
+    {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(directory_handle_path(directory)?)? {
+            names.push(entry?.file_name());
+            if names.len() > limit { return Err(invalid("directory membership exceeds its manifest bound")); }
+        }
+        names.sort();
+        Ok(names)
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", windows)))] { let _ = (directory, limit); Err(unsupported()) }
 }

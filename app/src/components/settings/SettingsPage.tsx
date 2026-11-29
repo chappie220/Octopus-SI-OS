@@ -10,6 +10,7 @@ import {
 } from "../../clientPreferences";
 import { Glyph } from "../IconGlyphs";
 import { OcSelect } from "../../design-system/components";
+import { useClientText } from "../../clientLanguage";
 import { restoreModalFocus } from "../../design-system/modalFocus";
 import { clientDialogOwnsCommands } from "../../keyboardShortcuts";
 import type { ClientExtensionRegistryState } from "../../extensions/types";
@@ -57,6 +58,7 @@ export function SettingsPage({
   surfaceErrors: string[];
   surfaces: ClientSurfaceDescriptor[];
 }) {
+  const t = useClientText();
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const mainRef = useRef<HTMLElement>(null);
@@ -73,7 +75,7 @@ export function SettingsPage({
   const storedSection = normalizeSettingsSection(sectionId) as SettingsSectionId;
   const query = preferences.settingsSearch.trim();
   const visibleSections = useMemo(() => availableSettingsSections(accessProfile), [accessProfile]);
-  const searchResults = useMemo(() => searchSettings(query, accessProfile), [accessProfile, query]);
+  const searchResults = useMemo(() => searchSettings(query, accessProfile, t), [accessProfile, query, t]);
   const activeSection = visibleSections.some((section) => section.id === storedSection)
     ? storedSection
     : visibleSections[0]?.id;
@@ -180,7 +182,7 @@ export function SettingsPage({
         className={`settings-rail app-shell-left-panel relative flex min-h-0 w-token-sidebar shrink-0 flex-col overflow-hidden${query ? " is-searching" : ""}`}
         style={{ "--settings-sidebar-width": `${sidebarWidth}px` } as CSSProperties}
       >
-        <nav className="flex min-h-0 flex-1 flex-col px-row-x select-none" aria-label="Settings sections">
+        <nav className="flex min-h-0 flex-1 flex-col px-row-x select-none" aria-label={t("Settings sections")}>
           <div className="flex min-h-0 flex-1 flex-col">
           <div className="mb-4 flex shrink-0 items-center gap-2">
           <div className="settings-search sidebar-item no-drag flex h-[var(--height-token-row)] min-w-0 flex-1 items-center bg-background-secondary-soft-alpha py-0 pe-[var(--padding-row-cell-x,var(--padding-row-x))] text-base leading-[18px]">
@@ -189,25 +191,25 @@ export function SettingsPage({
                 <Glyph className="icon-sm text-secondary" name="search" size={16} />
               </span>
             </div>
-            <label className="sr-only" htmlFor="settings-search">Search settings</label>
+            <label className="sr-only" htmlFor="settings-search">{t("Search settings")}</label>
             <input
               aria-activedescendant={highlightedSearchIndex >= 0 ? `settings-search-result-${highlightedSearchIndex}` : undefined}
               aria-controls="settings-search-results"
-              aria-label="Search settings"
+              aria-label={t("Search settings")}
               autoComplete="off"
               autoFocus
               className="min-w-0 flex-1 bg-transparent text-base leading-[18px] text-default outline-none select-text placeholder:text-tertiary [&::placeholder]:select-none"
               id="settings-search"
               onChange={(event) => setClientPreferences({ settingsSearch: event.currentTarget.value })}
               onKeyDown={onSearchKeyDown}
-              placeholder="Search settings…"
+              placeholder={t("Search settings…")}
               role="searchbox"
               type="text"
               value={preferences.settingsSearch}
             />
             {preferences.settingsSearch ? (
               <button
-                aria-label="Clear settings search"
+                aria-label={t("Clear settings search")}
                 className="flex size-6 shrink-0 cursor-interaction items-center justify-center text-secondary hover:text-default"
                 onClick={() => setClientPreferences({ settingsSearch: "" })}
                 type="button"
@@ -225,10 +227,10 @@ export function SettingsPage({
                   <div className="flex flex-col gap-0.5" key={result.destination.id}>
                     <div className="flex items-center gap-2 px-row-x py-1 text-base text-secondary">
                       <Glyph className="icon-sm shrink-0" name={result.section.glyph} size={16} />
-                      <span className="truncate">{result.section.label}</span>
+                      <span className="truncate">{t(result.section.label)}</span>
                     </div>
                     <button
-                      aria-label={`${result.destination.label}, ${result.section.label}`}
+                      aria-label={`${t(result.destination.label)}, ${t(result.section.label)}`}
                       aria-selected={highlightedSearchIndex === index}
                       className={`sidebar-item flex cursor-interaction items-center py-1.5 pe-2 ps-8.5 text-start text-base text-default hover:bg-primary-ghost-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0 focus-visible:ring-inset focus-visible:outline-none ${highlightedSearchIndex === index ? "bg-primary-ghost-hover" : ""}`}
                       id={`settings-search-result-${index}`}
@@ -242,7 +244,7 @@ export function SettingsPage({
                       role="option"
                       type="button"
                     >
-                      <span className="truncate">{result.destination.label}</span>
+                      <span className="truncate">{t(result.destination.label)}</span>
                     </button>
                   </div>
                 ))}
@@ -256,7 +258,7 @@ export function SettingsPage({
               return (
                 <div className="settings-rail-group flex flex-col gap-1" key={group}>
                   <div className="settings-rail-group-title group/nav-section-title flex items-center justify-between gap-2 pr-0.5 pl-2">
-                    <div className="min-w-0 flex-1 text-base font-medium text-token-input-placeholder-foreground opacity-75">{group}</div>
+                    <div className="min-w-0 flex-1 text-base font-medium text-token-input-placeholder-foreground opacity-75">{t(group)}</div>
                   </div>
                   <div className="flex flex-col gap-px">
                     {items.map((item) => (
@@ -273,7 +275,7 @@ export function SettingsPage({
                         <span className="icon-leading-slot flex w-4 shrink-0 items-center justify-center">
                           <Glyph className="icon-sm inline-block align-middle" name={item.glyph} size={16} />
                         </span>
-                        <span className="text-fade-truncate text-base font-normal">{item.label}</span>
+                        <span className="text-fade-truncate text-base font-normal">{t(item.label)}</span>
                       </button>
                     ))}
                   </div>
@@ -288,7 +290,7 @@ export function SettingsPage({
       <div className="relative isolate min-h-0 min-w-0 flex-1 overflow-visible">
         <div className="main-surface flex h-full min-h-0 flex-col">
           <div className="settings-compact-navigation">
-            <OcSelect label="Settings section" value={activeSection ?? ""} options={visibleSections.map((section) => ({ value: section.id, label: section.label }))} onChange={(section) => { setClientPreferences({ settingsSearch: "" }); onSectionChange(section); }} />
+            <OcSelect label={t("Settings section")} value={activeSection ?? ""} options={visibleSections.map((section) => ({ value: section.id, label: t(section.label) }))} onChange={(section) => { setClientPreferences({ settingsSearch: "" }); onSectionChange(section); }} />
           </div>
           <main className="settings-main scrollbar-stable flex-1 overflow-y-auto p-panel" ref={mainRef}>
             <div className="settings-content mx-auto flex w-full min-w-0 max-w-3xl flex-col" data-settings-section={activeSection} tabIndex={-1}>
@@ -310,8 +312,8 @@ export function SettingsPage({
               {!activeSection ? (
                 <section className="settings-section settings-empty-section">
                   <Glyph name="search" size={22} />
-                  <h1>No matching settings</h1>
-                  <p>Clear the search or use a different term.</p>
+                  <h1>{t("No matching settings")}</h1>
+                  <p>{t("Clear the search or use a different term.")}</p>
                 </section>
               ) : null}
             </div>

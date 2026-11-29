@@ -51,7 +51,7 @@ Options:
   --attach <path>                 Attach a file or folder; repeatable
   --access <mode>                 New task access: project_access or full_access
   --json                          JSON results; NDJSON for streamed work
-  --foreground                    Keep 'up' attached in the foreground (for systemd)
+  --foreground                    Keep 'up' attached in the foreground (for systemd or OpenRC)
   --no-wait                       Return the input admission receipt
   --timeout <seconds>             Stop waiting at a deadline, leave task running
                                   up: omitted or 0 uses the 120-second default
@@ -161,10 +161,14 @@ async function main(argv = process.argv.slice(2), io = process) {
     if (command === "serve") {
       if (words.length) throw new Error("serve does not accept positional arguments. See --help.");
       const { createAgentServer } = require("../electron/agentServer.cjs");
+      const { openSqliteLogStore } = require("../electron/sqliteLogStore.cjs");
+      const { agentServerConfiguration, ingestRuntimeLogIntoSqlite } = require("./environment.cjs");
+      let logStore = null;
+      try { logStore = openSqliteLogStore(environment.home); } catch {}
       const server = await createAgentServer({
         environment,
         port: flags.port === undefined ? undefined : Number(flags.port),
-        publicOrigin: process.env.OCTOPUS_AGENT_PUBLIC_ORIGIN,
+        ...agentServerConfiguration(environment),
       });
       if (require.main === module) {
         delete process.env.OCTOPUS_TURNSTILE_SECRET_KEY;
@@ -174,22 +178,35 @@ async function main(argv = process.argv.slice(2), io = process) {
       const onSignal = () => stop.abort();
       process.once("SIGINT", onSignal);
       process.once("SIGTERM", onSignal);
+      const logDrainTimer = setInterval(() => {
+        void ingestRuntimeLogIntoSqlite(environment.home, environment.logPath).catch(() => {});
+      }, 30_000);
+      logDrainTimer.unref?.();
       try {
         environment.requireDistribution();
         await server.listen();
+        logStore?.append("serve", "info", `Agent server listening at ${server.origin} (home=${environment.home})`);
         await environment.start({
           signal: stop.signal,
           timeoutMs: parsed.timeoutMs || undefined,
-          onProgress: (value) => progress(io, json, value.phase.replaceAll("_", " ")),
+          onProgress: (value) => {
+            logStore?.append("serve", "info", `runtime phase: ${value.phase}`);
+            progress(io, json, value.phase.replaceAll("_", " "));
+          },
         });
+        await ingestRuntimeLogIntoSqlite(environment.home, environment.logPath).catch(() => {});
         report({ url: server.origin, home: environment.home });
         if (!stop.signal.aborted) await new Promise((resolve) => stop.signal.addEventListener("abort", resolve, { once: true }));
       } catch (error) {
+        logStore?.append("serve", "error", `serve error: ${error?.stack || error?.message || error}`);
         if (!stop.signal.aborted) throw error;
       } finally {
+        clearInterval(logDrainTimer);
         process.off("SIGINT", onSignal);
         process.off("SIGTERM", onSignal);
         await server.close();
+        await ingestRuntimeLogIntoSqlite(environment.home, environment.logPath).catch(() => {});
+        logStore?.close();
       }
       return 0;
     }

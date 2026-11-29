@@ -22,9 +22,16 @@ pub(crate) async fn send_authoring_manifest(
         if ctx.cancel.is_cancelled() {
             return Err("interface authoring hand-in was cancelled".into());
         }
-        let stream = match tokio::net::UnixStream::connect(&socket).await {
+        #[cfg(unix)]
+        let connection = tokio::net::UnixStream::connect(&socket).await;
+        #[cfg(windows)]
+        let connection = tokio::net::windows::named_pipe::ClientOptions::new().open(
+            octopus_app_server_interface::control_socket::interface_control_pipe_name(&socket)
+        );
+        let stream = match connection {
             Ok(stream) => stream,
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => {
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound)
+                || cfg!(windows) && error.raw_os_error() == Some(231) => {
                 tokio::select! {
                     _ = ctx.cancel.cancelled() => return Err("interface authoring hand-in was cancelled".into()),
                     _ = tokio::time::sleep(Duration::from_millis(20)) => {}
