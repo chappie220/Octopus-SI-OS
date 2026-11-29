@@ -691,13 +691,18 @@
             .iter()
             .find(|write| write.tag == format!("interface:{}", plan.model_interface_id))
             .expect("the plan authors the private provider interface");
-        let provider_value: serde_json::Value =
+        let mut provider_descriptor: InterfaceDescriptor =
             serde_json::from_str(&provider_write.content).expect("provider descriptor parses");
         assert_eq!(
-            provider_value.get("reference"),
-            None,
-            "a private provider is a self-contained exact interface without inherited descriptor identity"
+            provider_descriptor.copy_of.as_ref(),
+            Some(&InterfaceId::new("world_provider_ollama")),
+            "the private provider identifies its exact source descriptor"
         );
+        let source_provider: InterfaceDescriptor = serde_json::from_slice(
+            &std::fs::read(registry_root.join("interface/world_provider_ollama/interface.json")).unwrap(),
+        ).unwrap();
+        provider_descriptor.inherit_driver_config_from(&source_provider);
+        let provider_value = serde_json::to_value(provider_descriptor).unwrap();
         assert_eq!(
             provider_value["interface_driver_ref"],
             serde_json::json!("codex_app_server"),
@@ -713,9 +718,7 @@
             serde_json::json!("openai-chat"),
             "the private provider preserves the declared OpenCodex wire adapter"
         );
-        let source_provider: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(registry_root.join("interface/world_provider_ollama/interface.json")).unwrap(),
-        ).unwrap();
+        let source_provider = serde_json::to_value(source_provider).unwrap();
         assert_eq!(
             provider_value["interface_driver_config"]["private_config"]["model"],
             source_provider["interface_driver_config"]["private_config"]["model"],
@@ -2000,7 +2003,7 @@
             "world_provider_codex_scheduledprobe000000000001"
         );
 
-        let provider: InterfaceDescriptor = serde_json::from_str(
+        let mut provider: InterfaceDescriptor = serde_json::from_str(
             &plan
                 .interface_writes
                 .iter()
@@ -2009,6 +2012,10 @@
                 .content,
         )
         .expect("exact provider descriptor parses");
+        let source = serde_json::from_slice(&std::fs::read(
+            request.registry_root.join("interface/world_provider_codex/interface.json"),
+        ).unwrap()).unwrap();
+        provider.inherit_driver_config_from(&source);
         let provider_config = provider
             .interface_driver_config
             .as_ref()

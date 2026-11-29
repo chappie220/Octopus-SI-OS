@@ -1,6 +1,6 @@
 const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net: electronNet, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences } = require("electron");
 const agentServerAddress = app.commandLine.getSwitchValue("server") || process.env.OCTOPUS_AGENT_SERVER_URL;
-if (agentServerAddress) {
+if (agentServerAddress || process.platform === "win32") {
   require("./agentServerWindow.cjs").startAgentDesktopClient(agentServerAddress);
   return;
 }
@@ -4114,6 +4114,20 @@ ipcMain.handle("octopus:os-workspace-mutate", async (event, token, request) => {
         localPackagePublication: workspaceStorage(octopusHome),
         assertLocalPackageMutation: (packageIds) => getOperatorChatClientLoader().assertMutationAllowed(packageIds),
         chatContexts,
+        configureHomeModel: async (selection) => {
+          const declared = await store.read(projectionReadRequest("projection.operator.providers.list"));
+          const providers = await getClientProviderMetadata().catalog(declared.providers.filter((provider) => provider.id === selection.providerInterfaceId));
+          getClientAccessController().requireSession(token, ["live"]);
+          if (resolveOctopusHome() !== octopusHome) throw new Error("Home changed during model selection.");
+          validateProviderModelSelection(providers, selection);
+          const chat = await loadOperatorChatClient();
+          if (typeof chat.configureHomeModel !== "function") throw new Error("Update the installed Octopus Home application to change its model.");
+          await chat.configureHomeModel({
+            octopusHome: () => octopusHome,
+            installationRoot: resolveInstallationRoot,
+            registryRoot: () => registryRoot,
+          }, selection);
+        },
         withAgentPreset: (choice, operation) => withWorkspaceAgentPreset(choice, path.join(octopusHome, "state", "ee_instances"), operation),
         mutateWorkspaceProject: async (projectScope, projectRequest) => {
           const { withOperatorWorkspaceTopologyLock } = await loadOperatorChatClient();

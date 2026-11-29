@@ -592,6 +592,16 @@ impl ProviderOutputHandoff {
         Ok(handoff)
     }
 
+    pub async fn operation_allowlist(
+        &self,
+        interface: &InterfaceId,
+        request_label: &str,
+    ) -> Result<Option<BTreeSet<String>>, String> {
+        let state = self.state.lock().await;
+        let record = RunRecord::from_bytes(&state.run_record_bytes).map_err(|error| error.to_string())?;
+        provider_operation_allowlist(&record, &self.config.provider_interface, interface, request_label)
+    }
+
     pub fn invocation_session_snapshot(&self) -> Option<ProviderInvocationSessionSnapshot> {
         self.invocation_session_snapshot.clone()
     }

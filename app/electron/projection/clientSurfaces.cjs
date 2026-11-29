@@ -78,7 +78,7 @@ function clientSurfacesProjection(store) {
     const afterSeq = params.after_seq ?? -1;
     const labels = new Set(["client.action"]);
     const indexed = await store.readIndexedInterfaceArtifactRows(
-      projection, runId, interfaceId, labels, afterSeq, true,
+      projection, runId, interfaceId, labels, afterSeq, true, { limit: params.limit ?? 128 },
     );
     if (indexed === null) {
       await store.refreshLedgerProjection(projection);

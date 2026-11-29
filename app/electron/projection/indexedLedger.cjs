@@ -15,9 +15,14 @@ const INDEXED_MOVEMENT_COLUMNS = `
 
 const DEFAULT_INDEXED_ENVELOPES_LIMIT = 5_000;
 const RECENT_MOVEMENTS_WINDOW = 1_000;
-const SEQ_TIMESTAMP_CACHE_MAX = 4_096;
-const RUN_CHECKPOINTS_CACHE_MAX = 512;
-const RUN_ENVELOPES_CACHE_MAX = 256;
+const SEQ_TIMESTAMP_CACHE_MAX = 2_048;
+const RUN_CHECKPOINTS_CACHE_MAX = 256;
+const RUN_ENVELOPES_CACHE_MAX = 128;
+const LEDGER_ARTIFACTS_CACHE_MAX = 4_096;
+const LEDGER_ARTIFACTS_INITIAL_SCAN_LIMIT = 8_192;
+const MARKS_CACHE_MAX = 4_096;
+const PENDING_ARTIFACTS_CACHE_MAX = 1_024;
+const UNINDEXED_STREAM_FALLBACK_MAX_BYTES = 32 * 1024 * 1024;
 
 function indexedLedgerProjection(store) {
   let persistentLedgerState = null;
@@ -129,9 +134,7 @@ function indexedLedgerProjection(store) {
     `).all(watermark, watermark).map((row) => stringValue(row.value)).filter(Boolean);
   }
 
-  async function readIndexedRawMovementsByOffsets(ledgerPath, offsetRows) {
-    if (offsetRows.length === 0) return [];
-    const results = [];
+  async function* readIndexedRawMovementsByOffsets(ledgerPath, offsetRows) {
     const handle = await fs.open(ledgerPath, "r");
     try {
       for (const row of offsetRows) {
@@ -151,16 +154,15 @@ function indexedLedgerProjection(store) {
         const trimmed = buffer.toString("utf8").trim();
         if (!trimmed) continue;
         try {
-          results.push(JSON.parse(trimmed));
+          yield JSON.parse(trimmed);
         } catch {}
       }
     } finally {
       await handle.close();
     }
-    return results;
   }
 
-  function accumulateArtifactRow(ledgerArtifacts, row) {
+  function accumulateArtifactRow(ledgerArtifacts, row, maxEntries = LEDGER_ARTIFACTS_CACHE_MAX) {
     const artifactId = ledgerArtifactId(row);
     if (!artifactId) return false;
     const coordinates = artifactMovementCoordinates(row);
@@ -173,7 +175,13 @@ function indexedLedgerProjection(store) {
       || previewRank > current.previewRank
       || (previewRank === current.previewRank && compareArtifactMovementNewest(row, current.row) < 0)
     ) {
+      if (current) ledgerArtifacts.delete(artifactId);
       ledgerArtifacts.set(artifactId, { coordinates, previewRank, row });
+      while (ledgerArtifacts.size > maxEntries) {
+        const oldest = ledgerArtifacts.keys().next().value;
+        if (oldest === undefined || oldest === artifactId) break;
+        ledgerArtifacts.delete(oldest);
+      }
       return true;
     }
     return false;
@@ -259,6 +267,9 @@ function indexedLedgerProjection(store) {
     const baseKind = movementBaseKind(movement);
     if (baseKind === "MarkOutcomeAdmitted") {
       state.marks.push(movement);
+      if (state.marks.length > MARKS_CACHE_MAX * 2) {
+        state.marks.splice(0, state.marks.length - MARKS_CACHE_MAX);
+      }
     }
     if (accumulateArtifactRow(state.ledgerArtifacts, movement)) {
       state.finalizedArtifacts = null;
@@ -319,6 +330,9 @@ function indexedLedgerProjection(store) {
         created_at: timestampOf(movement),
         raw: movement,
       });
+      if (state.pendingArtifacts.length > PENDING_ARTIFACTS_CACHE_MAX * 2) {
+        state.pendingArtifacts.splice(0, state.pendingArtifacts.length - PENDING_ARTIFACTS_CACHE_MAX);
+      }
     }
 
     if (state.seqTimestamps.has(seq) || state.seqTimestamps.size < SEQ_TIMESTAMP_CACHE_MAX) {
@@ -419,41 +433,52 @@ function indexedLedgerProjection(store) {
           `SELECT ${INDEXED_MOVEMENT_COLUMNS}
            FROM movements
            WHERE kind = 'MarkOutcomeAdmitted' AND seq < ?
-           ORDER BY seq ASC`,
-        ).all(index.watermark);
-        for (const row of markRowsSql) {
+           ORDER BY seq DESC
+           LIMIT ?`,
+        ).all(index.watermark, MARKS_CACHE_MAX);
+        for (let i = markRowsSql.length - 1; i >= 0; i--) {
+          const row = markRowsSql[i];
           const normalized = normalizeIndexedProjectionMovement(row, index.ledgerPath);
           state.marks.push(normalized);
+        }
+        const admissions = index.database.prepare(
+          `SELECT DISTINCT runtime_run, mark FROM movements
+           WHERE kind = 'MarkOutcomeAdmitted' AND seq < ? AND runtime_run IS NOT NULL AND mark IS NOT NULL`,
+        );
+        for (const row of admissions.iterate(index.watermark)) {
           const runId = stringValue(row.runtime_run);
           const markId = stringValue(row.mark);
           if (runId && markId) state.outcomes.set(`${runId}\u0000${markId}`, "closed");
         }
 
-        const kinds = looseDistinctColumnValues(index.database, "kind", index.watermark)
-          .filter((kind) => kind !== "DeliveryRefused");
-        if (kinds.length > 0) {
-          const placeholders = kinds.map(() => "?").join(", ");
-          const artifactRowsSql = index.database.prepare(
-            `SELECT ${INDEXED_MOVEMENT_COLUMNS}
-             FROM movements
-             WHERE kind IN (${placeholders}) AND seq < ? AND artifact_id IS NOT NULL`,
-          ).all(...kinds, index.watermark);
-          for (const row of artifactRowsSql) {
-            accumulateArtifactRow(state.ledgerArtifacts, normalizeIndexedProjectionMovement(row, index.ledgerPath));
-          }
-        }
-        const distinctArtifactIds = looseDistinctColumnValues(index.database, "artifact_id", index.watermark);
-        const latestByArtifactStmt = index.database.prepare(
+        const artifactRowsSql = index.database.prepare(
           `SELECT ${INDEXED_MOVEMENT_COLUMNS}
            FROM movements
-           WHERE artifact_id = ? AND seq < ?
+           WHERE kind != 'DeliveryRefused' AND seq < ? AND artifact_id IS NOT NULL
            ORDER BY seq DESC
-           LIMIT 1`,
-        );
-        for (const artifactId of distinctArtifactIds) {
-          if (state.ledgerArtifacts.has(artifactId)) continue;
-          const row = latestByArtifactStmt.get(artifactId, index.watermark);
-          if (row) accumulateArtifactRow(state.ledgerArtifacts, normalizeIndexedProjectionMovement(row, index.ledgerPath));
+           LIMIT ?`,
+        ).all(index.watermark, LEDGER_ARTIFACTS_INITIAL_SCAN_LIMIT);
+        for (let i = artifactRowsSql.length - 1; i >= 0; i--) {
+          accumulateArtifactRow(
+            state.ledgerArtifacts,
+            normalizeIndexedProjectionMovement(artifactRowsSql[i], index.ledgerPath),
+          );
+        }
+        const refusedArtifactRows = index.database.prepare(
+          `SELECT ${INDEXED_MOVEMENT_COLUMNS}
+           FROM movements
+           WHERE kind = 'DeliveryRefused' AND seq < ? AND artifact_id IS NOT NULL
+           ORDER BY seq DESC
+           LIMIT 512`,
+        ).all(index.watermark);
+        for (let i = refusedArtifactRows.length - 1; i >= 0; i--) {
+          const row = refusedArtifactRows[i];
+          const artifactId = stringValue(row.artifact_id);
+          if (!artifactId || state.ledgerArtifacts.has(artifactId)) continue;
+          accumulateArtifactRow(
+            state.ledgerArtifacts,
+            normalizeIndexedProjectionMovement(row, index.ledgerPath),
+          );
         }
 
         for (const label of looseDistinctColumnValues(index.database, "artifact_label", index.watermark)) {
@@ -461,20 +486,17 @@ function indexedLedgerProjection(store) {
         }
 
         const failedOffsets = index.database.prepare(
-          "SELECT start_offset, end_offset FROM movements WHERE kind = 'VerificationFailed' AND seq < ?",
-        ).all(index.watermark);
-        if (failedOffsets.length > 0) {
-          const failedMovements = await readIndexedRawMovementsByOffsets(index.ledgerPath, failedOffsets);
-          for (const row of failedMovements) {
-            const runId = movementRunId(row);
-            const markId = stringValue(objectOrEmpty(objectOrEmpty(row.invocation_metadata).verification_failure).mark);
-            if (!runId || !markId) continue;
-            const key = `${runId}\u0000${markId}`;
-            if (state.outcomes.get(key) !== "closed") state.outcomes.set(key, "failed");
-          }
+          "SELECT start_offset, end_offset FROM movements WHERE kind = 'VerificationFailed' AND seq < ? ORDER BY seq ASC",
+        ).iterate(index.watermark);
+        for await (const row of readIndexedRawMovementsByOffsets(index.ledgerPath, failedOffsets)) {
+          const runId = movementRunId(row);
+          const markId = stringValue(objectOrEmpty(objectOrEmpty(row.invocation_metadata).verification_failure).mark);
+          if (!runId || !markId) continue;
+          const key = `${runId}\u0000${markId}`;
+          if (state.outcomes.get(key) !== "closed") state.outcomes.set(key, "failed");
         }
 
-        const distinctRuns = looseDistinctColumnValues(index.database, "runtime_run", index.watermark);
+        const distinctRuns = looseDistinctColumnValues(index.database, "runtime_run", index.watermark).slice(0, 1024);
         if (distinctRuns.length > 0) {
           const firstRowStmt = index.database.prepare(
             "SELECT start_offset, end_offset FROM movements WHERE runtime_run = ? AND seq < ? ORDER BY seq DESC LIMIT 1",
@@ -484,8 +506,7 @@ function indexedLedgerProjection(store) {
             const match = firstRowStmt.get(runId, index.watermark);
             if (match) offsetRows.push(match);
           }
-          const rawMovements = await readIndexedRawMovementsByOffsets(index.ledgerPath, offsetRows);
-          for (const row of rawMovements) {
+          for await (const row of readIndexedRawMovementsByOffsets(index.ledgerPath, offsetRows)) {
             const runtime = objectOrEmpty(objectOrEmpty(row.invocation_metadata).runtime);
             const runId = stringValue(runtime.run);
             const eeId = stringValue(runtime.ee);
@@ -550,7 +571,16 @@ function indexedLedgerProjection(store) {
 
     if (requireIndex) return null;
 
-    // Bounded streaming fallback: single pass builds all summary structures without retaining unrelated rows.
+    if (stat && stat.size > UNINDEXED_STREAM_FALLBACK_MAX_BYTES) {
+      if (persistentLedgerState && persistentLedgerState.durableRoot === durableRoot) {
+        return persistentLedgerState;
+      }
+      throw new Error(
+        `Refusing full unindexed scan of ${Math.round(stat.size / (1024 * 1024))} MiB ledger while ledger-index.sqlite is unavailable`,
+      );
+    }
+
+    // Bounded streaming fallback for small ledgers without an index yet.
     const state = createEmptyLedgerState(durableRoot, ledgerPath, stat, false);
     const tail = await streamLedgerTail(
       ledgerPath,
@@ -579,7 +609,8 @@ function indexedLedgerProjection(store) {
     });
   }
 
-  async function readIndexedLedgerArtifactRows(projection) {
+  async function readIndexedLedgerArtifactRows(projection, query) {
+    if (query) return readLedgerArtifactHistory(projection, query);
     return cachedIndexedResult(projection, "ledgerArtifactRows", async () => {
       const state = await ensureIncrementalState(projection, { requireIndex: false });
       if (!state.finalizedArtifacts) {
@@ -589,7 +620,46 @@ function indexedLedgerProjection(store) {
     });
   }
 
-  async function readIndexedArtifactRows(projection) {
+  async function readLedgerArtifactHistory(projection, { runId, label = "" }) {
+    const rows = new Map();
+    function record(row) {
+      if (runId && movementRunId(row) !== runId) return;
+      if (label && ledgerArtifactLabel(row).toLowerCase() !== label) return;
+      accumulateArtifactRow(rows, row, Infinity);
+    }
+
+    const index = await openValidatedLedgerIndex(projection);
+    if (index) {
+      try {
+        const predicates = ["artifact_id IS NOT NULL", "seq < ?"];
+        const values = [index.watermark];
+        if (runId) {
+          predicates.push("runtime_run = ?");
+          values.push(runId);
+        }
+        if (label && /^[\x20-\x7e]+$/.test(label)) {
+          predicates.push("artifact_label = ? COLLATE NOCASE");
+          values.push(label);
+        }
+        const movements = index.database.prepare(
+          `SELECT ${INDEXED_MOVEMENT_COLUMNS} FROM movements WHERE ${predicates.join(" AND ")}`,
+        );
+        for (const row of movements.iterate(...values)) {
+          record(normalizeIndexedProjectionMovement(row, index.ledgerPath));
+        }
+        const tail = await streamLedgerTail(index.ledgerPath, index.durableEndOffset, index.watermark, record);
+        if (tail !== null) return finalizeLedgerArtifacts(rows);
+      } finally {
+        index.database.close();
+      }
+      rows.clear();
+    }
+    await store.refreshLedgerProjection(projection);
+    for (const row of projection.ledgerRows) record(row);
+    return finalizeLedgerArtifacts(rows);
+  }
+
+  async function readIndexedArtifactRows(projection, query) {
     const registryArtifacts = descriptorRows(projection, "artifact").map((row) => ({
       ...row,
       artifact_id: stringValue(row.id) || stringValue(row.name),
@@ -597,8 +667,11 @@ function indexedLedgerProjection(store) {
       status: "registered",
       route_label: stringValue(row.route_label),
       created_at: stringValue(row.created_at),
-    }));
-    const ledgerArtifacts = await readIndexedLedgerArtifactRows(projection);
+    })).filter((row) => (
+      (!query?.runId || stringValue(row.run_id ?? row.meta?.run_id) === query.runId)
+      && (!query?.label || row.label.toLowerCase() === query.label)
+    ));
+    const ledgerArtifacts = await readIndexedLedgerArtifactRows(projection, query);
     return dedupeRows([...registryArtifacts, ...ledgerArtifacts], "artifact_id");
   }
 

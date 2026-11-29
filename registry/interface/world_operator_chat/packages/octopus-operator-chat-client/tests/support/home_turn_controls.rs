@@ -113,7 +113,9 @@ async fn home_stop_rearms_through_real_admission_and_file_effect_across_restart(
     let log = LiveMovementLog::new(DurableLog::open(root.join("ledger/movements.jsonl")).unwrap());
     let (sender, arrivals) = tokio::sync::mpsc::channel(16);
     let provider: InterfaceId = plan.model_interface_id.clone().into(); let client: InterfaceId = plan.chat_interface_id.clone().into();
-    let descriptor = serde_json::from_slice(&std::fs::read(registry.join("interface").join(provider.as_str()).join("interface.json")).unwrap()).unwrap();
+    let mut descriptor: octopus_interfaces::InterfaceDescriptor = serde_json::from_slice(&std::fs::read(registry.join("interface").join(provider.as_str()).join("interface.json")).unwrap()).unwrap();
+    let source = serde_json::from_slice(&std::fs::read(registry.join("interface/world_provider_codex/interface.json")).unwrap()).unwrap();
+    descriptor.inherit_driver_config_from(&source);
     let roots = BTreeMap::from([("run_records_root".into(), runs.clone())]);
     let mut ctx = InterfaceLiftContext::unprivileged(provider.clone(), registry.join("interface").join(provider.as_str()), Some(descriptor),
         root.join("provider"), root.join("ledger/movements.jsonl"), root.join("ledger/blobs"), root.join("ledger/index.sqlite"), roots.clone(), sender, Default::default());

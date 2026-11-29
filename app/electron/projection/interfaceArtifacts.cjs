@@ -26,6 +26,8 @@ function interfaceArtifactsProjection(store) {
       interfaceId,
       labels,
       afterSeq,
+      false,
+      { limit: params.limit, newest },
     );
     if (indexed === null) await store.refreshLedgerProjection(projection);
     const seen = new Set();
@@ -176,6 +178,7 @@ function interfaceArtifactsProjection(store) {
     labels,
     afterSeq,
     outboundRecipientOnly = false,
+    options,
   ) {
     const index = await openValidatedLedgerIndex(projection);
     if (!index) return null;
@@ -207,6 +210,11 @@ function interfaceArtifactsProjection(store) {
         )`);
         values.push(interfaceId, interfaceId, interfaceId);
       }
+      const newest = options?.newest === true;
+      if (options) {
+        const requestedLimit = options.limit !== undefined ? numberValue(options.limit, 2_000) : 2_500;
+        values.push(Math.min(10_000, Math.max(256, requestedLimit * 4)));
+      }
       const indexedRows = index.database.prepare(
         `SELECT
            seq, lamport, recorded_at_unix_ms, trace, kind, mark,
@@ -215,7 +223,8 @@ function interfaceArtifactsProjection(store) {
            runtime_run, runtime_checkpoint, runtime_interface
          FROM movements
          WHERE ${predicates.join("\nAND ")}
-         ORDER BY seq ASC`,
+         ORDER BY seq ${newest ? "DESC" : "ASC"}
+         ${options ? "LIMIT ?" : ""}`,
       ).all(...values).map((row) => normalizeIndexedProjectionMovement(row, index.ledgerPath));
       const tail = await readInterfaceArtifactLedgerTail(
         index.ledgerPath,
@@ -422,11 +431,21 @@ function interfaceArtifactsProjection(store) {
   }
 
   async function admittedToolResultMovement(projection, runId, callId) {
+    async function findCall(rows, ledgerPath) {
+      for (const row of rows) {
+        const movement = ledgerPath ? normalizeIndexedProjectionMovement(row, ledgerPath) : row;
+        if (movementRunId(movement) !== runId || movement.kind !== "InterfaceOutbound"
+          || !ledgerArtifactLabel(movement).endsWith(".result")) continue;
+        const payload = objectOrEmpty(await store.resolveLedgerArtifactPayload(movement));
+        if (stringValue(payload.call_id ?? payload.correlation_id) === callId) return movement;
+      }
+      return null;
+    }
+
     const index = await openValidatedLedgerIndex(projection);
-    let rows;
     if (index) {
       try {
-        rows = index.database.prepare(
+        const rows = index.database.prepare(
           `SELECT
              seq, lamport, recorded_at_unix_ms, trace, kind, mark,
              from_kind, from_id, to_kind, to_id,
@@ -435,23 +454,19 @@ function interfaceArtifactsProjection(store) {
            FROM movements
            WHERE runtime_run = ? AND kind = 'InterfaceOutbound' AND artifact_id LIKE '%.result:%'
            ORDER BY seq ASC`,
-        ).all(runId).map((row) => normalizeIndexedProjectionMovement(row, index.ledgerPath));
+        ).iterate(runId);
+        const match = await findCall(rows, index.ledgerPath);
+        if (match) return match;
+        const tail = await readInterfaceArtifactLedgerTail(
+          index.ledgerPath, index.durableEndOffset, index.watermark, runId, "", new Set(), -1,
+        );
+        if (tail !== null) return await findCall(tail);
       } finally {
         index.database.close();
       }
-    } else {
-      await store.refreshLedgerProjection(projection);
-      rows = projection.ledgerRows.filter((row) => (
-        movementRunId(row) === runId
-        && stringValue(row.kind) === "InterfaceOutbound"
-        && ledgerArtifactLabel(row).endsWith(".result")
-      ));
     }
-    for (const row of rows.filter(isAdmittedInterfaceArtifactMovement)) {
-      const payload = objectOrEmpty(await store.resolveLedgerArtifactPayload(row));
-      if (stringValue(payload.call_id ?? payload.correlation_id) === callId) return row;
-    }
-    return null;
+    await store.refreshLedgerProjection(projection);
+    return findCall(projection.ledgerRows);
   }
 
   async function attachInterfaceArtifactTransferProjection(row, readinessCache) {

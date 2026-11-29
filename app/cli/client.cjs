@@ -440,6 +440,11 @@ function createClient(environment, dependencies = {}) {
     const result = await mutateOctopusOsWorkspace(registryRoot, env.home, scope, request, {
       chatContexts: raw,
       taskLifecycle,
+      configureHomeModel: async (selection) => {
+        validateProviderModelSelection(await catalogue(), selection);
+        if (typeof chat.configureHomeModel !== "function") throw new Error("Update the installed Octopus Home application to change its model.");
+        await chat.configureHomeModel(submitOptions, selection);
+      },
       commitClientAuthoring: (plan) => commitProjectionClientAuthoring(env.home, registryRoot, plan,
         { publication: env.packageRoots.publication, retirementBarrier }),
       withTaskAuthoringLock: chat.withOperatorRunAuthoringLock,

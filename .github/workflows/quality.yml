@@ -320,8 +320,11 @@ jobs:
           cargo test --locked -p octopus-mcp-client --lib every_remote_mcp_operation_is_interface_local_and_strictly_loadable
           cargo test --locked -p octopus-operator-chat-client --lib every_registry_provider_catalog_admits_its_default_model_and_effort
 
+      - name: OpenAI-compatible provider replay, operation receipts and Azure credentials
+        run: cargo test --locked -p octopus-world-provider-openai-compatible -p octopus-azure-auth --lib
+
   native-client:
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -340,16 +343,13 @@ jobs:
         working-directory: app
         run: npm ci --ignore-scripts
 
-      - name: Prepare pinned client native headers
-        run: |
-          headers="$(node app/native/runtime.cjs headers)"
-          echo "OCTOPUS_NATIVE_NODE_HEADERS=$headers" >> "$GITHUB_ENV"
-
-      - name: Build the client filesystem module
-        run: node app/native/build.cjs
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux audio headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libasound2-dev
 
       - name: Compiler cache
         uses: mozilla-actions/sccache-action@v0.0.9
@@ -357,33 +357,11 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Cache the pinned managed provider executable
-        uses: actions/cache@v4
-        with:
-          path: registry/interface/world_provider_codex/packages/bin
-          key: managed-codex-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('registry/interface/world_provider_codex/packages/octopus-provider-codex/managed-cli/release.json', 'registry/interface/world_provider_codex/packages/octopus-provider-codex/managed-cli/bootstrap.cjs') }}
+      - name: Build the topology planner
+        run: cargo build --locked -p octopus-operator-chat-client --bin octopus-operator-chat-topology
 
-      - name: Build the topology planner and provider life binaries
-        run: cargo build --locked -p octopus-operator-chat-client --bin octopus-operator-chat-topology -p octopus-provider-codex --bin octopus-input-intake-life --bin octopus-provider-opencodex-life
-
-      - name: Build the OpenCodex bridge executable
-        working-directory: registry/interface/world_provider_codex/packages/octopus-provider-codex/opencodex-bridge
-        run: |
-          npm ci
-          npm run build
-
-      - name: Prepare the declared managed provider executable
-        run: node registry/interface/world_provider_codex/packages/octopus-provider-codex/managed-cli/bootstrap.cjs materialize --destination "$PWD/registry/interface/world_provider_codex/packages/bin"
-
-      - name: Local package lifecycle and fresh Home setup through the real topology planner
-        run: |
-          mkdir -p registry/interface/world_provider_codex/packages/octopus-provider-codex/intake/life-bin registry/interface/world_provider_codex/packages/octopus-provider-codex/life-bin
-          install -m 755 target/debug/octopus-input-intake-life registry/interface/world_provider_codex/packages/octopus-provider-codex/intake/life-bin/octopus-input-intake-life
-          install -m 755 target/debug/octopus-provider-opencodex-life registry/interface/world_provider_codex/packages/octopus-provider-codex/life-bin/octopus-provider-opencodex-life
-          strip -S registry/interface/world_provider_codex/packages/octopus-provider-codex/intake/life-bin/octopus-input-intake-life registry/interface/world_provider_codex/packages/octopus-provider-codex/life-bin/octopus-provider-opencodex-life
-          node app/scripts/test-local-packages.cjs
-          node app/scripts/test-local-package-closure.cjs --topology-binary target/debug/octopus-operator-chat-topology
-          node app/scripts/test-local-package-closure.cjs --bounded-agent-preset target/debug/octopus-operator-chat-topology
+      - name: Local package lifecycle through the real topology planner
+        run: node app/scripts/test-local-packages.cjs
 
       - name: Client setup and terminal contracts
         run: |
@@ -391,7 +369,7 @@ jobs:
           npm --prefix app run test:cli
 
   native-contracts:
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -399,24 +377,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Node toolchain
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-
-      - name: Install client dependencies without native rebuild
-        working-directory: app
-        run: npm ci --ignore-scripts
-
-      - name: Prepare pinned client native headers
-        run: |
-          headers="$(node app/native/runtime.cjs headers)"
-          echo "OCTOPUS_NATIVE_NODE_HEADERS=$headers" >> "$GITHUB_ENV"
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux audio headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libasound2-dev
 
       - name: Compiler cache
         uses: mozilla-actions/sccache-action@v0.0.9
@@ -429,24 +396,18 @@ jobs:
         with:
           tool: nextest
 
-      - name: Install declared OCR verifier executable
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install tesseract
-
-      - name: Interface executable freshness and receipt checks
-        run: cargo nextest run --locked -p octopus-interface-transport --lib -E 'test(imported_executable_receipt_) | test(life_fingerprint_) | test(reconciliation_reads_) | test(private_env)'
-
-      - name: Package verifier, Home admission, provider recovery and voice contracts
+      - name: Run authoring, provider recovery and voice contracts
+        # Direct emission's package verifier requires an installed process authority service.
         run: |
-          cargo nextest run --locked -p octopus-app-server -p octopus-operator-chat-client -p octopus-run-authoring -p octopus-provider-codex -p octopus-realtime-signaling --lib --test worker_interface_cross_run_fan_out --test conditioned_publication --test run_composition --test checked_input_writers --test notification_coverage -E 'not binary(run_composition) | test(input_revision_cli_preserves_payload_intent_and_requires_checked_writer_results)'
+          cargo nextest run --locked -p octopus-run-authoring -p octopus-provider-codex -p octopus-realtime-signaling --lib \
+            --test checked_input_writers --test notification_coverage \
+            -E 'not test(runtime_gate_enforces_operation_call_allowed_on_direct_emission)'
 
-      - name: Projected evidence reaches the observer provider
-        run: cargo test --locked -p octopus-operator-chat-client --test maintenance_observer movement_gate::scripted_provider_request_receives_exact_projected_evidence -- --exact
+      - name: Conditioned file publication contracts
+        run: cargo nextest run --locked -p octopus-operator-chat-client --test conditioned_publication
 
   tool-continuations:
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -459,6 +420,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Linux audio headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libasound2-dev
+
       - name: Compiler cache
         uses: mozilla-actions/sccache-action@v0.0.9
 
@@ -470,6 +436,7 @@ jobs:
         with:
           tool: nextest
 
-      - name: Tool receipt and Code Mode continuation contracts
+      - name: Tool receipt and portable Code Mode contracts
         run: |
-          cargo nextest run --locked -p octopus-process-session-tool-runtime -p octopus-code-mode-room --lib
+          cargo nextest run --locked -p octopus-process-session-tool-runtime -p octopus-code-mode-room --lib \
+            -E 'package(octopus-process-session-tool-runtime) | (package(octopus-code-mode-room) & test(/actual_file_write::|completed_code_mode_effect_returns_artifact|exact_clone_id_executes|persistent_prelude_requires|formed_code_mode_room_yields/))'

@@ -44,7 +44,14 @@ window.octopusTransport = {
   onProjectionChanged: (listener) => { projectionChanged = listener; return () => { projectionChanged = null; }; },
   onChatgptAccountChanged: (listener) => { accountChanged = listener; return () => { accountChanged = null; }; },
 };
-const live = load("projectionLive.ts", { "./webClient": load("webClient.ts") });
+const webClient = load("webClient.ts");
+const resilientTransport = load("resilientTransport.ts");
+const clientAccess = load("clientAccess.ts", { "./webClient": webClient, "./resilientTransport": resilientTransport });
+const live = load("projectionLive.ts", {
+  "./webClient": webClient,
+  "./clientAccess": clientAccess,
+  "./resilientTransport": resilientTransport,
+});
 const { useChatCapabilityCatalog } = load("components/chat/useChatCapabilityCatalog.ts", {
   "../../shell/latestProjectionRead": load("shell/latestProjectionRead.ts"),
   "../../chatRuns": { formatProjectionError: String, loadChatExecutionContexts: () => deferred(contextReads), loadChatWorkerEnvironmentRooms: async () => [] },

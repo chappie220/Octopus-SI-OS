@@ -268,6 +268,7 @@ function topologyRowsProjection(store) {
     if (parsedLimit === null || parsedLimit < 1 || parsedLimit > 5_000) {
       throw new Error("artifact list limit must be an integer between 1 and 5000");
     }
+    const query = { label: stringValue(params?.label).toLowerCase() };
     const allRows = requestedSource === "registry"
       ? descriptorRows(projection, "artifact").map((row) => ({
         ...row,
@@ -278,8 +279,8 @@ function topologyRowsProjection(store) {
         created_at: stringValue(row.created_at),
       }))
       : requestedSource === "ledger"
-        ? await store.readIndexedLedgerArtifactRows(projection)
-        : await store.readIndexedArtifactRows(projection);
+        ? await store.readIndexedLedgerArtifactRows(projection, query)
+        : await store.readIndexedArtifactRows(projection, query);
     const sourceRows = requestedSource
       ? allRows.filter((row) => stringValue(row.source) === requestedSource)
       : allRows;

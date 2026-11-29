@@ -10,3 +10,4 @@
 *.task binary
 # Preserve original notice bytes used by provenance receipts.
 **/licenses/** -text
+/app/src/components/settings/code-themes/upstream/** -text

@@ -4,9 +4,9 @@ const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
 const TURNSTILE_ACTION = "agent_login";
 const TOKEN_TTL_MS = 5 * 60 * 1000;
 
-function createTurnstile(hostname) {
-  const siteKey = (process.env.OCTOPUS_TURNSTILE_SITE_KEY ?? "").trim();
-  const secret = (process.env.OCTOPUS_TURNSTILE_SECRET_KEY ?? "").trim();
+function createTurnstile(hostname, { siteKey, secret }) {
+  siteKey = siteKey.trim();
+  secret = secret.trim();
   if (!siteKey || !secret) {
     throw new Error("Set OCTOPUS_TURNSTILE_SITE_KEY and OCTOPUS_TURNSTILE_SECRET_KEY to enable Agent server sign-in.");
   }

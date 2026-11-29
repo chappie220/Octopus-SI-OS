@@ -7,6 +7,7 @@ const path = require("node:path");
 const { PassThrough, Readable } = require("node:stream");
 const { test } = require("node:test");
 const { createAgentServer } = require("../electron/agentServer.cjs");
+const { agentServerConfiguration, resolveEnvironment } = require("../cli/environment.cjs");
 
 test("Agent server serves the WebUI and grants access only to authenticated same-origin clients", async (t) => {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "octopus-agent-test-"));
@@ -15,7 +16,9 @@ test("Agent server serves the WebUI and grants access only to authenticated same
   await fs.mkdir(dist);
   await fs.writeFile(path.join(dist, "index.html"), "<title>Octopus</title>");
   await fs.writeFile(path.join(scratch, "private.txt"), "private");
-  await fs.symlink(path.join(scratch, "private.txt"), path.join(dist, "outside.txt"));
+  const outsidePath = process.platform === "win32" ? "/outside/private.txt" : "/outside.txt";
+  if (process.platform === "win32") await fs.symlink(scratch, path.join(dist, "outside"), "junction");
+  else await fs.symlink(path.join(scratch, "private.txt"), path.join(dist, "outside.txt"));
 
   const username = "octopus-owner";
   const password = "agent-server-test-password";
@@ -24,18 +27,18 @@ test("Agent server serves the WebUI and grants access only to authenticated same
   const environmentValues = {
     OCTOPUS_CLIENT_ADMIN_USERNAME: username,
     OCTOPUS_CLIENT_ADMIN_SECRET: password,
-    OCTOPUS_CLIENT_ACCESS_OPEN: "1",
     OCTOPUS_TURNSTILE_SITE_KEY: siteKey,
     OCTOPUS_TURNSTILE_SECRET_KEY: secret,
   };
-  for (const [key, value] of Object.entries(environmentValues)) {
-    const original = process.env[key];
-    process.env[key] = value;
-    t.after(() => {
-      if (original === undefined) delete process.env[key];
-      else process.env[key] = original;
-    });
-  }
+  const privateEnvironment = path.join(scratch, ".env");
+  await fs.writeFile(privateEnvironment, Object.entries(environmentValues).map(([name, value]) => `${name}=${value}`).join("\n"), { mode: 0o600 });
+  const config = agentServerConfiguration(resolveEnvironment({ home: scratch, env: {} }));
+  const originalOpen = process.env.OCTOPUS_CLIENT_ACCESS_OPEN;
+  process.env.OCTOPUS_CLIENT_ACCESS_OPEN = "1";
+  t.after(() => {
+    if (originalOpen === undefined) delete process.env.OCTOPUS_CLIENT_ACCESS_OPEN;
+    else process.env.OCTOPUS_CLIENT_ACCESS_OPEN = originalOpen;
+  });
 
   const verify = t.mock.method(globalThis, "fetch", async (url, request) => {
     assert.equal(url, "https://challenges.cloudflare.com/turnstile/v0/siteverify");
@@ -61,10 +64,8 @@ test("Agent server serves the WebUI and grants access only to authenticated same
       };
     },
   };
-  delete process.env.OCTOPUS_TURNSTILE_SECRET_KEY;
-  await assert.rejects(createAgentServer({ environment, dist }), /OCTOPUS_TURNSTILE_SITE_KEY and OCTOPUS_TURNSTILE_SECRET_KEY/);
-  process.env.OCTOPUS_TURNSTILE_SECRET_KEY = secret;
-  const server = await createAgentServer({ environment, dist, publicOrigin: "https://agent.example.test" });
+  await assert.rejects(createAgentServer({ ...config, environment, dist, turnstileSecret: "" }), /OCTOPUS_TURNSTILE_SITE_KEY and OCTOPUS_TURNSTILE_SECRET_KEY/);
+  const server = await createAgentServer({ ...config, environment, dist, publicOrigin: "https://agent.example.test" });
   const [handler] = createServer.mock.calls[0].arguments;
   t.after(() => server.close());
 
@@ -108,7 +109,7 @@ test("Agent server serves the WebUI and grants access only to authenticated same
   assert.equal(page.text, "<title>Octopus</title>");
   assert.match(page.headers["content-security-policy"], /script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' https:\/\/challenges\.cloudflare\.com/);
   assert.match(page.headers["content-security-policy"], /frame-src [^;]*https:\/\/challenges\.cloudflare\.com/);
-  assert.equal((await call("/outside.txt")).status, 404);
+  assert.equal((await call(outsidePath)).status, 404);
   assert.equal((await call("/%2e%2e/private.txt")).status, 404);
   assert.equal((await call("/", { headers: { host: "other.example.test" } })).status, 403);
   assert.equal((await call("/__octopus/runtime-status")).status, 401);

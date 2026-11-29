@@ -411,15 +411,15 @@ async fn hand_in_captured_artifact(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod socket {
     use super::*;
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{Message as WsMessage, protocol::WebSocketConfig};
 
-    const CONTROL_SOCKET_MODE: u32 = 0o600;
-    const SOCKET_DIR_MODE: u32 = 0o700;
-    const SOCKET_DIR_PERMISSION_BITS: u32 = 0o777;
+    #[cfg(unix)] const CONTROL_SOCKET_MODE: u32 = 0o600;
+    #[cfg(unix)] const SOCKET_DIR_MODE: u32 = 0o700;
+    #[cfg(unix)] const SOCKET_DIR_PERMISSION_BITS: u32 = 0o777;
 
     pub async fn spawn_transport_arrivals(
         socket_path: octopus_util_abspath::AbsolutePathBuf,
@@ -470,7 +470,8 @@ mod socket {
                 "app-server transport frame ceiling exceeds host address space",
             )
         })?;
-        let (listener, carried) = match octopus_interface_transport::take_inherited_socket(socket_path.as_path()) {
+        #[cfg(unix)]
+        let (mut listener, carried) = match octopus_interface_transport::take_inherited_socket(socket_path.as_path()) {
             Some(inherited) => (
                 tokio::net::UnixListener::from_std(inherited.listener)?,
                 inherited
@@ -486,11 +487,12 @@ mod socket {
                 (listener, Vec::new())
             }
         };
+        #[cfg(windows)]
+        let (mut listener, carried) = (create_pipe(socket_path.as_path(), true)?, Vec::new());
         tracing::info!(
             socket_path = %socket_path.as_path().display(),
             "interface control socket listening"
         );
-        let guard_path = socket_path.clone();
         let accept_cancel = cancel.clone();
         let in_flight = Arc::new(InFlightHandIns::default());
         let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -505,7 +507,7 @@ mod socket {
                         let idle_until = *last_work.lock().expect("last work lock") + super::IDLE_BEFORE_SLEEP;
                         tokio::select! {
                             _ = accept_cancel.cancelled() => break,
-                            _ = tokio::time::sleep_until(idle_until), if sleep.enabled() => {
+                            _ = tokio::time::sleep_until(idle_until), if cfg!(unix) && sleep.enabled() => {
                                 let quiet = open.load(std::sync::atomic::Ordering::SeqCst) == 0
                                     && in_flight.entries.lock().await.is_empty()
                                     && last_work.lock().expect("last work lock").elapsed() >= super::IDLE_BEFORE_SLEEP;
@@ -515,8 +517,8 @@ mod socket {
                                 *last_work.lock().expect("last work lock") = tokio::time::Instant::now();
                                 continue;
                             }
-                            accepted = listener.accept() => match accepted {
-                                Ok((stream, _addr)) => stream,
+                            accepted = accept_connection(&sleep_socket, &mut listener) => match accepted {
+                                Ok(stream) => stream,
                                 Err(err) => {
                                     tracing::warn!(error = %err, "control socket accept error");
                                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -548,11 +550,12 @@ mod socket {
         });
         let guard_handle = tokio::spawn(async move {
             cancel.cancelled().await;
-            if let Err(err) = std::fs::remove_file(guard_path.as_path())
+            #[cfg(unix)]
+            if let Err(err) = std::fs::remove_file(socket_path.as_path())
                 && err.kind() != std::io::ErrorKind::NotFound
             {
                 tracing::warn!(
-                    socket_path = %guard_path.as_path().display(),
+                    socket_path = %socket_path.as_path().display(),
                     error = %err,
                     "failed to remove interface control socket file"
                 );
@@ -562,7 +565,7 @@ mod socket {
     }
 
     async fn run_connection(
-        stream: tokio::net::UnixStream,
+        stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
         tx: tokio::sync::mpsc::Sender<InterfaceActivationArrival>,
         interface_id: InterfaceId,
         artifact_root: PathBuf,
@@ -634,6 +637,25 @@ mod socket {
         }
     }
 
+    #[cfg(unix)]
+    async fn accept_connection(_: &std::path::Path, listener: &mut tokio::net::UnixListener) -> std::io::Result<tokio::net::UnixStream> {
+        listener.accept().await.map(|(stream, _)| stream)
+    }
+
+    #[cfg(windows)]
+    fn create_pipe(path: &std::path::Path, first: bool) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create(octopus_app_server_interface::control_socket::interface_control_pipe_name(path))
+    }
+
+    #[cfg(windows)]
+    async fn accept_connection(path: &std::path::Path, listener: &mut tokio::net::windows::named_pipe::NamedPipeServer) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        listener.connect().await?;
+        Ok(std::mem::replace(listener, create_pipe(path, false)?))
+    }
+
+    #[cfg(unix)]
     async fn prepare_control_socket_path(socket_path: &std::path::Path) -> std::io::Result<()> {
         use std::io::ErrorKind;
         use std::os::unix::fs::FileTypeExt;
@@ -707,6 +729,7 @@ mod socket {
         tokio::fs::remove_file(socket_path).await
     }
 
+    #[cfg(unix)]
     async fn set_control_socket_permissions(socket_path: &std::path::Path) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         tokio::fs::set_permissions(
@@ -717,12 +740,12 @@ mod socket {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use socket::spawn_transport_arrivals;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use socket::spawn_sleeping_transport_arrivals;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 async fn spawn_sleeping_transport_arrivals(
     socket_path: octopus_util_abspath::AbsolutePathBuf,
     tx: tokio::sync::mpsc::Sender<InterfaceActivationArrival>,
@@ -735,7 +758,7 @@ async fn spawn_sleeping_transport_arrivals(
     spawn_transport_arrivals(socket_path, tx, interface_id, artifact_root, host_io_limits, cancel).await
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub async fn spawn_transport_arrivals(
     _socket_path: octopus_util_abspath::AbsolutePathBuf,
     _tx: tokio::sync::mpsc::Sender<InterfaceActivationArrival>,

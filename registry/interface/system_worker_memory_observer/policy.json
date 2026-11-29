@@ -27,6 +27,7 @@
       "world_provider_opencode_go",
       "world_provider_opencode_zen",
       "world_provider_openrouter",
+      "world_provider_openrouter_deepseek",
       "world_provider_stepfun",
       "world_provider_together",
       "world_provider_vertex",

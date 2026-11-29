@@ -2,6 +2,7 @@ const { EventEmitter } = require("node:events");
 const fs = require("node:fs/promises");
 const net = require("node:net");
 const path = require("node:path");
+const { createHash } = require("node:crypto");
 const { blockedStorageHealth, nativeStorageFailure, readHomeStorageHealth } = require("./storageHealth.cjs");
 
 const RUNTIME_CONTROL_STATUS_TIMEOUT_MS = 10_000;
@@ -162,11 +163,13 @@ class RuntimeHost extends EventEmitter {
     const sourceRegistry = absolutePath(this.options.sourceRegistry(), "source registry");
     const runtimeBinary = absolutePath(this.options.runtimeBinary(), "runtime binary");
     const endpoint = absolutePath(this.options.endpoint(), "runtime endpoint");
-    requireUnixSocketPath(endpoint, "runtime endpoint");
-    requireUnixSocketPath(
-      path.join(home, "app-server-control", `${"0".repeat(24)}.sock`),
-      "per-interface artifact socket",
-    );
+    if (process.platform !== "win32") {
+      requireUnixSocketPath(endpoint, "runtime endpoint");
+      requireUnixSocketPath(
+        path.join(home, "app-server-control", `${"0".repeat(24)}.sock`),
+        "per-interface artifact socket",
+      );
+    }
     const base = {
       home,
       sourceRegistry,
@@ -245,7 +248,10 @@ class RuntimeHost extends EventEmitter {
 }
 
 function readRuntimeControlStatus(home) {
-  const socketPath = path.join(home, "state", "runtime-instance", "control.sock");
+  const identity = home.replace(/^\\\\\?\\/, "").replaceAll("/", "\\").toLowerCase();
+  const socketPath = process.platform === "win32"
+    ? `\\\\.\\pipe\\octopus-runtime-${createHash("sha256").update(identity).digest("hex").slice(0, 24)}`
+    : path.join(home, "state", "runtime-instance", "control.sock");
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let bytes = Buffer.alloc(0), settled = false;

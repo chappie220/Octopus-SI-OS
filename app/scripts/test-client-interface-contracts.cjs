@@ -329,6 +329,8 @@ test("provider validation waits for a successful registry read and leaves repair
   const toasts = [], writes = [];
   const { GeneralSection } = load("src/components/settings/GeneralSettingsSection.tsx", {
     "./settingsCatalog": { settingsTargetProps: () => ({}) },
+    "./HomeModelSetting": { HomeModelSetting: () => null },
+    "../../clientLanguage": { useClientText: () => (text) => text },
     "../../clientPreferences": { useClientPreferences: () => ({ startupSurfaceId: "voice" }), useSetClientPreferences: () => () => {} },
     "../../design-system/components": {
       OcGroup: ({ children }) => children, OcCard: ({ children }) => children,
@@ -365,6 +367,48 @@ test("provider validation waits for a successful registry read and leaves repair
   assert.equal(writes[0].providerInterfaceId, ""); assert.equal(select().hasAttribute("data-error"), false);
 });
 
+test("Home model settings show policy-admitted choices and reload the saved model", async () => {
+  const providerId = "world_provider_fixture";
+  const run = { runId: "home", clientSurfaceRole: "home", writable: true, eeId: "root",
+    osRootEeId: "root", workerChoiceInterfaceId: "home-worker", providerInterfaceId: providerId, providerModel: "first" };
+  const providerState = { providers: [{ id: providerId, label: "Provider", models: [
+    { model: "first", displayName: "First", showInPicker: true, supportedReasoningEfforts: [] },
+    { model: "second", displayName: "Second", showInPicker: true, supportedReasoningEfforts: [] },
+    { model: "outside", displayName: "Outside policy", showInPicker: true, supportedReasoningEfforts: [] },
+  ] }] };
+  const requests = [];
+  const { HomeModelSetting } = load("src/components/settings/HomeModelSetting.tsx", {
+    "./settingsCatalog": { settingsTargetProps: () => ({}) },
+    "../../clientLanguage": { useClientText: () => (text) => text },
+    "../../chatRuns": { loadChatRuns: async () => [{ ...run }], loadChatExecutionContexts: async () => [
+      { eeId: "root", workers: [{ id: "home-worker", interfacePolicy: { [providerId]: { models: ["first", "second"] } } }] },
+    ] },
+    "../../projectionClient": { mutateOctopusOsWorkspace: async (request) => { requests.push(request); run.providerModel = request.providerModel; } },
+    "../../projectionLive": { useProjectionGeneration: () => 0, useProjectionStructureGeneration: () => 0 },
+    "../chat/chatWorkspaceCapabilities": load("src/components/chat/chatWorkspaceCapabilities.ts", {
+      "./taskAccess": {},
+    }),
+    "../../design-system/components": {
+      OcGroup: ({ children }) => children, OcCard: ({ children }) => children,
+      OcSettingsRow: ({ control, meta }) => React.createElement("div", null, control, meta),
+      OcButton: ({ children, disabled, onClick }) => React.createElement("button", { disabled, onClick }, children),
+      OcSelect: ({ value, options, onChange }) => React.createElement("select", { value, onChange: (event) => onChange(event.target.value) },
+        options.map((option) => React.createElement("option", { key: option.value, value: option.value }, option.label))),
+    },
+  });
+  const { host } = await mount(React.createElement(HomeModelSetting, { providerState }));
+  const select = host.querySelector("select");
+  assert.deepEqual([...select.options].map((option) => option.value), ["first", "second"]);
+  assert.equal(select.value, "first");
+  await act(async () => { select.value = "second"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  assert.deepEqual(requests, []);
+  await act(async () => host.querySelector("button").click());
+  assert.equal(requests[0].expectedModel, "first");
+  assert.equal(requests[0].providerModel, "second");
+  assert.equal(select.value, "second");
+  assert.match(host.textContent, /Home model saved/);
+});
+
 test("opening Settings from Account preserves the destination's initial focus", async () => {
   let live = false;
   const { OcDropdown } = load("src/design-system/OcDropdown.tsx", {
@@ -372,6 +416,7 @@ test("opening Settings from Account preserves the destination's initial focus", 
     "./components": { OcMenuSurface: ({ surfaceRef, surface, ...props }) => React.createElement("div", { ...props, ref: surfaceRef }) },
   });
   const { AccountRailButton } = load("src/components/shell/AccountRailButton.tsx", {
+    "../../clientLanguage": { useClientText: () => (text) => text },
     "../../account/useChatgptAccount": { useChatgptAccount: (enabled) => { assert.equal(enabled, live); return { account: null, action: "idle", loading: false }; } },
     "../../account/useChatgptUsage": { useChatgptUsage: (_account, enabled) => { assert.equal(enabled, false); return { value: null, loading: false, error: "" }; } },
     "../../account/chatgptUsageModel": load("src/account/chatgptUsageModel.ts"),

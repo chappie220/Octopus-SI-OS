@@ -1,6 +1,7 @@
 import { settingsTargetProps } from "./settingsCatalog";
 import { useEffect, useMemo, useState } from "react";
-import { useClientPreferences, useSetClientPreferences, type SendShortcut } from "../../clientPreferences";
+import { useClientPreferences, useSetClientPreferences, type ClientLanguage, type SendShortcut } from "../../clientPreferences";
+import { useClientText } from "../../clientLanguage";
 import { OcButton, OcCard, OcGroup, OcSelect, OcSlider, OcSettingsRow, OcStatus, OcSwitch } from "../../design-system/components";
 import { type GlyphName } from "../IconGlyphs";
 import type { OctopusClientAccessProfile } from "../../electron";
@@ -16,7 +17,10 @@ import { ProviderSummary, useDeclaredProviders } from "./SettingsProviderState";
 import { readProjection, saveSetupFile } from "../../projectionClient";
 import { serializeSetupFile, setupFileFromHome, setupFileName } from "../../onboarding/setupFile";
 import { useClientExtensions } from "../../extensions/useClientExtensions";
+import { HomeModelSetting } from "./HomeModelSetting";
+
 export function GeneralSection({ accessProfile, surfaces }: { accessProfile: OctopusClientAccessProfile; surfaces: ClientSurfaceDescriptor[] }) {
+  const t = useClientText();
   const preferences = useClientPreferences();
   const setClientPreferences = useSetClientPreferences();
   const providerState = useDeclaredProviders();
@@ -87,19 +91,19 @@ export function GeneralSection({ accessProfile, surfaces }: { accessProfile: Oct
   }
   const providerOptions = useMemo(() => {
     const options = [
-      { value: "", label: "Inherit from Home" },
+      { value: "", label: t("Inherit from Home") },
       ...providerState.providers.map((provider) => ({ value: provider.id, label: provider.label })),
     ];
     if (storedProviderMissing) {
       return [{ value: providerInterfaceId, label: `${providerInterfaceId} · not declared`, disabled: true }, ...options];
     }
     return options;
-  }, [providerInterfaceId, providerState.providers, storedProviderMissing]);
+  }, [providerInterfaceId, providerState.providers, storedProviderMissing, t]);
   const selectedProvider = providerState.providers.find((provider) => provider.id === providerInterfaceId);
   const startupSurfaceOptions = useMemo(() => {
     const options: Array<{ value: string; label: string; glyph: GlyphName; disabled?: boolean }> = clientNavigationDestinations
       .filter((destination) => surfaces.some((surface) => surface.id === destination.surfaceId))
-      .map((destination) => ({ value: destination.surfaceId, label: destination.label, glyph: destination.glyph }));
+      .map((destination) => ({ value: destination.surfaceId, label: t(destination.label), glyph: destination.glyph }));
     for (const surface of surfaces) {
       if (options.some((option) => option.value === surface.id)) continue;
       options.push({ value: surface.id, label: surface.label, glyph: surface.glyph });
@@ -108,7 +112,7 @@ export function GeneralSection({ accessProfile, surfaces }: { accessProfile: Oct
       options.unshift({ value: preferences.startupSurfaceId, label: `${preferences.startupSurfaceId} · unavailable`, glyph: "descriptor", disabled: true });
     }
     return options;
-  }, [preferences.startupSurfaceId, surfaces]);
+  }, [preferences.startupSurfaceId, surfaces, t]);
 
   function selectProvider(next: string) {
     const provider = providerState.providers.find((candidate) => candidate.id === next);
@@ -127,41 +131,56 @@ export function GeneralSection({ accessProfile, surfaces }: { accessProfile: Oct
   return (
     <section className="settings-section">
       <SettingsHeading
-        description="Desktop behavior that is stored locally for this client."
-        title="General"
+        description={t("Desktop behavior that is stored locally for this client.")}
+        title={t("General")}
       />
 
-      <OcGroup title="Startup & tasks" description="Choose the launch destination and task display preferences.">
+      <OcGroup title={t("Language")}>
+        <OcCard>
+          <OcSettingsRow {...settingsTargetProps("general.language")} label={t("Interface language")}
+            description={t("Choose the language displayed by this client.")}
+            control={<OcSelect<ClientLanguage> label={t("Interface language")} value={preferences.language}
+              options={[
+                { value: "system", label: t("System default") },
+                { value: "en", label: "English" },
+                { value: "zh-CN", label: "简体中文" },
+              ]}
+              onChange={(language) => setClientPreferences({ language })} />} />
+        </OcCard>
+      </OcGroup>
+      {accessProfile === "live" ? <HomeModelSetting providerState={providerState} /> : null}
+
+      <OcGroup title={t("Startup & tasks")} description={t("Choose the launch destination and task display preferences.")}>
         <OcCard>
           <OcSettingsRow {...settingsTargetProps("general.first-surface")}
             control={(
               <OcSelect<string>
-                label="Open on launch"
+                label={t("Open on launch")}
                 onChange={(startupSurfaceId) => setClientPreferences({ startupSurfaceId })}
                 options={startupSurfaceOptions}
                 value={preferences.startupSurfaceId}
               />
             )}
-            description="Choose the launch destination. The last opened surface is restored when available."
-            label="Open on launch"
+            description={t("Choose the launch destination. The last opened surface is restored when available.")}
+            label={t("Open on launch")}
           />
           <OcSettingsRow {...settingsTargetProps("general.internal-runs")}
             control={(
               <OcSwitch
                 checked={preferences.showInternalRuns}
-                label="Show internal runs"
+                label={t("Show internal runs")}
                 onCheckedChange={(showInternalRuns) => setClientPreferences({ showInternalRuns })}
               />
             )}
-            description="Include runs inside the Octopus OS scope that have no exact client interface. They open read-only and show artifact movement activity."
-            label="Internal runs"
+            description={t("Include runs inside the Octopus OS scope that have no exact client interface. They open read-only and show artifact movement activity.")}
+            label={t("Internal runs")}
           />
           <OcSettingsRow {...settingsTargetProps("general.task-pane-width")}
             control={(
               <OcSlider
                 className="settings-slider-control"
                 formatValue={(value) => `${value}%`}
-                label="Task pane width"
+                label={t("Task pane width")}
                 max={68}
                 min={28}
                 onChange={(secondaryTaskPaneWidthPercent) => setClientPreferences({ secondaryTaskPaneWidthPercent })}
@@ -169,67 +188,67 @@ export function GeneralSection({ accessProfile, surfaces }: { accessProfile: Oct
                 value={preferences.secondaryTaskPaneWidthPercent}
               />
             )}
-            description="Set the default width of the task pane. Dragging the divider updates the same preference."
-            label="Task pane width"
+            description={t("Set the default width of the task pane. Dragging the divider updates the same preference.")}
+            label={t("Task pane width")}
           />
         </OcCard>
       </OcGroup>
 
-      <OcGroup title="Composer" description="These controls change the local chat client.">
+      <OcGroup title={t("Composer")} description={t("These controls change the local chat client.")}>
         <OcCard>
           <OcSettingsRow {...settingsTargetProps("general.send-shortcut")}
             control={(
               <OcSelect<SendShortcut>
-                label="Send shortcut"
+                label={t("Send shortcut")}
                 onChange={(sendShortcut) => setClientPreferences({ sendShortcut })}
                 options={[
                   { value: "enter", label: "Enter" },
-                  { value: "cmd-if-multiline", label: "⌘ Enter for multiline prompts" },
-                  { value: "cmd-always", label: "⌘ Enter always" },
+                  { value: "cmd-if-multiline", label: t("⌘ Enter for multiline prompts") },
+                  { value: "cmd-always", label: t("⌘ Enter always") },
                 ]}
                 value={preferences.sendShortcut}
               />
             )}
-            description="Choose when Enter sends a prompt or inserts a new line."
-            label="Send shortcut"
+            description={t("Choose when Enter sends a prompt or inserts a new line.")}
+            label={t("Send shortcut")}
           />
           <OcSettingsRow {...settingsTargetProps("general.spell-check")}
             control={(
               <OcSwitch
                 checked={preferences.spellcheckEnabled}
-                label="Spell check"
+                label={t("Spell check")}
                 onCheckedChange={(spellcheckEnabled) => setClientPreferences({ spellcheckEnabled })}
               />
             )}
-            description="Use the operating system dictionary and suggestions in the task composer."
-            label="Spell check"
+            description={t("Use the operating system dictionary and suggestions in the task composer.")}
+            label={t("Spell check")}
           />
           <OcSettingsRow {...settingsTargetProps("general.active-reply")}
-            control={<span className="text-sm text-token-text-secondary">Steer current reply</span>}
-            description="Send steers the current reply immediately. To queue a message, right-click Send or use the queue shortcut."
-            label="While a run is active"
+            control={<span className="text-sm text-token-text-secondary">{t("Steer current reply")}</span>}
+            description={t("Send steers the current reply immediately. To queue a message, right-click Send or use the queue shortcut.")}
+            label={t("While a run is active")}
           />
           <OcSettingsRow {...settingsTargetProps("general.work-mode")}
             control={(
               <OcSelect<"detailed" | "concise">
-                label="Technical detail"
+                label={t("Technical detail")}
                 onChange={(technicalDetailLevel) => setClientPreferences({ technicalDetailLevel })}
                 options={[
-                  { value: "detailed", label: "Detailed" },
-                  { value: "concise", label: "Concise" },
+                  { value: "detailed", label: t("Detailed") },
+                  { value: "concise", label: t("Concise") },
                 ]}
                 value={preferences.technicalDetailLevel}
               />
             )}
-            description="Detailed shows projected reasoning, tools, plans, searches, and hooks inline. Concise keeps the same evidence available inside a collapsed activity group."
-            label="Work mode"
+            description={t("Detailed shows projected reasoning, tools, plans, searches, and hooks inline. Concise keeps the same evidence available inside a collapsed activity group.")}
+            label={t("Work mode")}
           />
         </OcCard>
       </OcGroup>
 
       <OcGroup
-        title="Default provider interface"
-        description="New tasks inherit Home's declared provider unless you explicitly choose another interface here."
+        title={t("Default provider interface")}
+        description={t("New tasks inherit Home's declared provider unless you explicitly choose another interface here.")}
       >
         <OcCard>
           <OcSettingsRow {...settingsTargetProps("general.provider")}
@@ -238,41 +257,41 @@ export function GeneralSection({ accessProfile, surfaces }: { accessProfile: Oct
                 className="settings-provider-select"
                 disabled={providerState.loading || providerOptions.length === 0}
                 error={providerState.error || (storedProviderMissing ? "This saved interface is unavailable. Choose a declared interface or Inherit from Home." : undefined)}
-                label="Default provider interface"
+                label={t("Default provider interface")}
                 onChange={selectProvider}
                 options={providerOptions}
-                placeholder={providerState.loading ? "Reading registry…" : "Select an interface"}
+                placeholder={t(providerState.loading ? "Reading registry…" : "Select an interface")}
                 value={providerInterfaceId}
               />
             )}
-            description={providerInterfaceId
+            description={t(providerInterfaceId
               ? "This exact interface id is stored as the chat default."
-              : "No override is stored. New tasks inherit the provider and reasoning effort projected from Home."}
-            label="Provider"
+              : "No override is stored. New tasks inherit the provider and reasoning effort projected from Home.")}
+            label={t("Provider")}
           />
           {selectedProvider ? <ProviderSummary provider={selectedProvider} compact /> : null}
         </OcCard>
       </OcGroup>
 
-      <OcGroup title="Application" description="Launch behavior for the desktop client.">
+      <OcGroup title={t("Application")} description={t("Launch behavior for the desktop client.")}>
         <OcCard>
           <OcSettingsRow {...settingsTargetProps("general.on-launch")}
-            control={<OcStatus label="Restore last surface" tone="neutral" />}
-            description="The client reopens the surface that was active when it closed."
-            label="On launch"
+            control={<OcStatus label={t("Restore last surface")} tone="neutral" />}
+            description={t("The client reopens the surface that was active when it closed.")}
+            label={t("On launch")}
           />
           <OcSettingsRow {...settingsTargetProps("general.open-at-login")}
             control={accessProfile === "live" ? (
               <OcSwitch
                 checked={loginItem.enabled}
                 disabled={loginItem.loading || !loginItem.supported}
-                label="Open at login"
+                label={t("Open at login")}
                 onCheckedChange={(enabled) => void setOpenAtLogin(enabled)}
               />
-            ) : <OcStatus label="Administrator only" tone="muted" />}
-            description="Ask the operating system to launch the packaged Octopus application after sign-in."
-            label="Open at login"
-            meta={accessProfile === "live" && !loginItem.loading && !loginItem.supported ? "Available in packaged builds." : undefined}
+            ) : <OcStatus label={t("Administrator only")} tone="muted" />}
+            description={t("Ask the operating system to launch the packaged Octopus application after sign-in.")}
+            label={t("Open at login")}
+            meta={accessProfile === "live" && !loginItem.loading && !loginItem.supported ? t("Available in packaged builds.") : undefined}
           />
           <OcSettingsRow {...settingsTargetProps("general.keep-awake")}
             control={(
@@ -282,28 +301,28 @@ export function GeneralSection({ accessProfile, surfaces }: { accessProfile: Oct
                 onCheckedChange={(keepAwakeDuringRuns) => setClientPreferences({ keepAwakeDuringRuns })}
               />
             )}
-            description="Prevent the system from sleeping while a run is executing."
-            label="Keep awake"
+            description={t("Prevent the system from sleeping while a run is executing.")}
+            label={t("Keep awake")}
           />
         </OcCard>
       </OcGroup>
       {accessProfile === "live" ? (
-        <OcGroup title="Setup" description="Share this Home's structure or start another Octopus from it.">
+        <OcGroup title={t("Setup")} description={t("Share this Home's structure or start another Octopus from it.")}>
           <OcCard>
             <OcSettingsRow {...settingsTargetProps("general.export-setup")}
               control={(
                 <OcButton busy={setupExport.busy} disabled={setupExport.busy || extensions.loading} onClick={() => void exportHomeSetup()}>
-                  Export setup…
+                  {t("Export setup…")}
                 </OcButton>
               )}
-              description="Save the space, its projects and the capabilities each project uses as a file. Another Octopus imports it on the first step of setup. Keys, accounts, tasks and history stay here."
-              label="Setup file"
+              description={t("Save the space, its projects and the capabilities each project uses as a file. Another Octopus imports it on the first step of setup. Keys, accounts, tasks and history stay here.")}
+              label={t("Setup file")}
               meta={setupExport.note || undefined}
             />
           </OcCard>
         </OcGroup>
       ) : null}
-      <OcGroup title="Notifications">
+      <OcGroup title={t("Notifications")}>
         <OcCard>
           <MarkActivitySettingsRow />
           <NotificationSoundSettingsRow />

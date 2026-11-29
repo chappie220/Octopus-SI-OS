@@ -77,6 +77,8 @@ export const SETTINGS_DESTINATIONS: readonly SettingsDestination[] = [
   destination("account.usage", "account", "Usage limits", "Review remaining account limits, credits, and reset times.", "destination", ["rate limits", "weekly", "5-hour", "credits"], "live"),
   destination("account.logout", "account", "Log out of ChatGPT", "Sign out of the shared native account and require sign-in to continue.", "action", ["sign out", "sign in", "login", "add account"], "live"),
   destination("general.first-surface", "general", "First surface", "Choose the launch destination in Octopus.", "setting", ["launch", "startup", "open"]),
+  destination("general.language", "general", "Interface language", "Choose the language displayed by this client.", "setting", ["language", "Chinese", "English", "语言", "中文", "英文"]),
+  destination("general.home-model", "general", "Home model", "Choose a model offered by Home’s current provider. The next message uses your saved choice.", "setting", ["provider", "model", "主页", "模型"], "live"),
   destination("general.internal-runs", "general", "Internal runs", "Include read-only runs that have no exact client interface.", "setting", ["show internal runs"]),
   destination("general.task-pane-width", "general", "Task pane width", "Set the default width of the secondary task pane.", "setting", ["split", "resize"]),
   destination("general.send-shortcut", "general", "Send shortcut", "Choose when Enter sends a prompt or inserts a new line.", "setting", ["composer", "enter"]),
@@ -165,7 +167,7 @@ export function availableSettingsSections(profile: OctopusClientAccessProfile): 
   return SETTINGS_SECTIONS.filter((section) => section.profile === undefined || section.profile === profile);
 }
 
-export function searchSettings(query: string, profile: OctopusClientAccessProfile): SettingsSearchResult[] {
+export function searchSettings(query: string, profile: OctopusClientAccessProfile, translate = (text: string) => text): SettingsSearchResult[] {
   const normalizedQuery = normalize(query);
   if (!normalizedQuery) return [];
   const tokens = normalizedQuery.split(" ").filter(Boolean);
@@ -173,9 +175,10 @@ export function searchSettings(query: string, profile: OctopusClientAccessProfil
     if (destination.profile && destination.profile !== profile) return [];
     const section = SECTION_BY_ID.get(destination.sectionId);
     if (!section || (section.profile && section.profile !== profile)) return [];
-    const label = normalize(destination.label);
-    const sectionLabel = normalize(section.label);
-    const body = normalize([destination.label, destination.description, section.label, ...(destination.terms ?? [])].join(" "));
+    const label = normalize(translate(destination.label));
+    const sectionLabel = normalize(translate(section.label));
+    const body = normalize([destination.label, destination.description, section.label, label, sectionLabel,
+      translate(destination.description), ...(destination.terms ?? [])].join(" "));
     if (!tokens.every((token) => body.includes(token))) return [];
     const score = (label === normalizedQuery ? 1_000 : 0)
       + (label.startsWith(normalizedQuery) ? 500 : 0)
