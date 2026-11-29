@@ -162,7 +162,7 @@ function indexedLedgerProjection(store) {
     }
   }
 
-  function accumulateArtifactRow(ledgerArtifacts, row) {
+  function accumulateArtifactRow(ledgerArtifacts, row, maxEntries = LEDGER_ARTIFACTS_CACHE_MAX) {
     const artifactId = ledgerArtifactId(row);
     if (!artifactId) return false;
     const coordinates = artifactMovementCoordinates(row);
@@ -177,7 +177,7 @@ function indexedLedgerProjection(store) {
     ) {
       if (current) ledgerArtifacts.delete(artifactId);
       ledgerArtifacts.set(artifactId, { coordinates, previewRank, row });
-      while (ledgerArtifacts.size > LEDGER_ARTIFACTS_CACHE_MAX) {
+      while (ledgerArtifacts.size > maxEntries) {
         const oldest = ledgerArtifacts.keys().next().value;
         if (oldest === undefined || oldest === artifactId) break;
         ledgerArtifacts.delete(oldest);
@@ -609,7 +609,8 @@ function indexedLedgerProjection(store) {
     });
   }
 
-  async function readIndexedLedgerArtifactRows(projection) {
+  async function readIndexedLedgerArtifactRows(projection, query) {
+    if (query) return readLedgerArtifactHistory(projection, query);
     return cachedIndexedResult(projection, "ledgerArtifactRows", async () => {
       const state = await ensureIncrementalState(projection, { requireIndex: false });
       if (!state.finalizedArtifacts) {
@@ -619,7 +620,46 @@ function indexedLedgerProjection(store) {
     });
   }
 
-  async function readIndexedArtifactRows(projection) {
+  async function readLedgerArtifactHistory(projection, { runId, label = "" }) {
+    const rows = new Map();
+    function record(row) {
+      if (runId && movementRunId(row) !== runId) return;
+      if (label && ledgerArtifactLabel(row).toLowerCase() !== label) return;
+      accumulateArtifactRow(rows, row, Infinity);
+    }
+
+    const index = await openValidatedLedgerIndex(projection);
+    if (index) {
+      try {
+        const predicates = ["artifact_id IS NOT NULL", "seq < ?"];
+        const values = [index.watermark];
+        if (runId) {
+          predicates.push("runtime_run = ?");
+          values.push(runId);
+        }
+        if (label && /^[\x20-\x7e]+$/.test(label)) {
+          predicates.push("artifact_label = ? COLLATE NOCASE");
+          values.push(label);
+        }
+        const movements = index.database.prepare(
+          `SELECT ${INDEXED_MOVEMENT_COLUMNS} FROM movements WHERE ${predicates.join(" AND ")}`,
+        );
+        for (const row of movements.iterate(...values)) {
+          record(normalizeIndexedProjectionMovement(row, index.ledgerPath));
+        }
+        const tail = await streamLedgerTail(index.ledgerPath, index.durableEndOffset, index.watermark, record);
+        if (tail !== null) return finalizeLedgerArtifacts(rows);
+      } finally {
+        index.database.close();
+      }
+      rows.clear();
+    }
+    await store.refreshLedgerProjection(projection);
+    for (const row of projection.ledgerRows) record(row);
+    return finalizeLedgerArtifacts(rows);
+  }
+
+  async function readIndexedArtifactRows(projection, query) {
     const registryArtifacts = descriptorRows(projection, "artifact").map((row) => ({
       ...row,
       artifact_id: stringValue(row.id) || stringValue(row.name),
@@ -627,8 +667,11 @@ function indexedLedgerProjection(store) {
       status: "registered",
       route_label: stringValue(row.route_label),
       created_at: stringValue(row.created_at),
-    }));
-    const ledgerArtifacts = await readIndexedLedgerArtifactRows(projection);
+    })).filter((row) => (
+      (!query?.runId || stringValue(row.run_id ?? row.meta?.run_id) === query.runId)
+      && (!query?.label || row.label.toLowerCase() === query.label)
+    ));
+    const ledgerArtifacts = await readIndexedLedgerArtifactRows(projection, query);
     return dedupeRows([...registryArtifacts, ...ledgerArtifacts], "artifact_id");
   }
 

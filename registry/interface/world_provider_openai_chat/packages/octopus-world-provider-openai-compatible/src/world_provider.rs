@@ -835,6 +835,7 @@ struct ContextArtifact {
     label: Option<String>,
     value: Value,
     current: bool,
+    portable_output: bool,
 }
 
 enum MessageAssembly {
@@ -978,6 +979,7 @@ fn assemble_messages(
                     label: Some(item.label.clone()),
                     value: item.payload.clone(),
                     current: false,
+                    portable_output: false,
                 });
             }
             if snapshot.schema_version == 3 && !foreign {
@@ -1039,6 +1041,7 @@ fn assemble_messages(
             }
             artifacts.push(ContextArtifact {
                 id: bound.artifact.id.as_str().to_string(),
+                portable_output: foreign && label == INTERFACE_ARTIFACT_OUTPUT_LABEL,
                 label: Some(label),
                 value,
                 current: false,
@@ -1067,6 +1070,7 @@ fn assemble_messages(
                 label,
                 value,
                 current: false,
+                portable_output: false,
             });
         }
     }
@@ -1087,13 +1091,14 @@ fn assemble_messages(
         label: Some(manifest.label),
         value: current.clone(),
         current: true,
+        portable_output: false,
     });
 
     let mut groups: BTreeMap<String, ProviderTurnContext> = BTreeMap::new();
     let mut calls: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut results = BTreeMap::new();
     for (index, artifact) in artifacts.iter().enumerate() {
-        if artifact.label.as_deref() == Some(INTERFACE_ARTIFACT_OUTPUT_LABEL) {
+        if artifact.label.as_deref() == Some(INTERFACE_ARTIFACT_OUTPUT_LABEL) && !artifact.portable_output {
             let provider_message_id = required_trimmed_string(
                 &artifact.value,
                 "provider_message_id",
@@ -2752,6 +2757,35 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn foreign_session_output_replays_as_portable_assistant_content() {
+        let driver = WorldProviderInterfaceDriver::from_descriptor(
+            &descriptor("text-model", true, &["text"]),
+        ).unwrap();
+        let prompt = json!({"prompt": "Continue"});
+        for version in [2, 3] {
+            let mut envelope = input(prompt.clone());
+            bind_json(&mut envelope, "interface.artifact.output:foreign", json!({
+                "label": INTERFACE_ARTIFACT_OUTPUT_LABEL,
+                "text": "Portable reply",
+                "provider_context": {"content": "Private reasoning", "replay": {"reasoning_content": "private"}},
+                "session_context": {
+                    "schema_version": version,
+                    "provider_interface": "world_provider_other",
+                    "artifacts": [session_item("operator.message:private", "operator.message", json!({"prompt": "Private history"}), 1)]
+                }
+            }));
+            let MessageAssembly::Ready(messages) = assemble_messages(
+                &envelope, &prompt, &driver.config, &[], driver.interface_id.as_str(), None, &DeclaredOperations::default(),
+            ).unwrap() else {
+                panic!("foreign terminal output must assemble as a portable reply");
+            };
+            assert_eq!(messages.len(), 3);
+            assert_eq!(messages[1], json!({"role": "assistant", "content": "Portable reply"}));
+            assert_eq!(messages[2]["role"], "user");
+        }
     }
 
     #[test]

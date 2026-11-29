@@ -242,14 +242,16 @@ test("older admitted and failed outcomes survive the recent movement windows", a
   }
 });
 
-test("event sources summarize the latest deliveries after more than 10,000 indexed movements", async (t) => {
+test("historical artifact queries and event summaries span more than 10,000 indexed movements", async (t) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "oct-event-window-")));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const durableRoot = path.join(root, "ledger");
   await fs.mkdir(durableRoot);
   const interfaceId = "world_event_fixture";
   const label = "sensor.event";
+  const oldLabel = "sensor.earlier";
   const runId = "run-event";
+  const oldRunId = "run-earlier";
   const lastSeq = 10_005;
   const lines = [];
   let offset = 0;
@@ -258,8 +260,8 @@ test("event sources summarize the latest deliveries after more than 10,000 index
     const row = {
       seq, lamport: seq + 1, recorded_at_unix_ms: 1000 + seq, trace: "trace-1",
       kind: "InterfaceArrival", from: { Interface: interfaceId }, to: { Interface: "worker-1" },
-      artifact: { id: `${label}:${hex}`, content: [...Buffer.from(hex, "hex")] },
-      invocation_metadata: { runtime: { run: runId, ee: "ee-1", worker: "worker-1", checkpoint: "cp-1", interface: interfaceId, epoch: 1 } },
+      artifact: { id: `${seq === 0 ? oldLabel : label}:${hex}`, content: [...Buffer.from(hex, "hex")] },
+      invocation_metadata: { runtime: { run: seq === 0 ? oldRunId : runId, ee: "ee-1", worker: "worker-1", checkpoint: "cp-1", interface: interfaceId, epoch: 1 } },
     };
     const line = `${JSON.stringify(row)}\n`;
     const startOffset = offset;
@@ -284,7 +286,15 @@ test("event sources summarize the latest deliveries after more than 10,000 index
     assert.equal(source.last_run_at_ms, 1000 + lastSeq);
     assert.deepEqual(source.deliveries.map((row) => row.seq), Array.from({ length: 8 }, (_, index) => lastSeq - index));
     const page = await store.interfaceArtifactPayloadRows(projection, { interface_id: interfaceId, labels: [label], limit: 2 });
-    assert.deepEqual(page.map((row) => row.seq), [0, 1]);
+    assert.deepEqual(page.map((row) => row.seq), [1, 2]);
+    const runArtifacts = await store.readIndexedArtifactRows(projection, { runId: oldRunId });
+    assert.deepEqual(runArtifacts.map((row) => row.seq), [0]);
+    const filtered = await store.artifactListProjection(projection, { source: "ledger", label: oldLabel.toUpperCase() });
+    assert.equal(filtered.total, 1);
+    assert.deepEqual(filtered.artifacts.map((row) => row.seq), [0]);
+    const library = await store.artifactListProjection(projection, { source: "ledger", limit: 2 });
+    assert.equal(library.total, entries.length);
+    assert.equal(library.truncated, true);
   } finally {
     store.close();
   }

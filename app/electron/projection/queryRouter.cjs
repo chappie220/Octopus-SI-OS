@@ -150,9 +150,9 @@ function queryRouterProjection(store) {
           if (indexedRuns) {
             const run = indexedRuns.find((row) => stringValue(row.run_id) === runId);
             if (!run) throw new Error(`run is not present in file projection: ${runId}`);
-            const [allWorkerEnvs, allArtifacts, allMarks, outcomeIndex] = await Promise.all([
+            const [allWorkerEnvs, artifacts, allMarks, outcomeIndex] = await Promise.all([
               store.readIndexedWorkerEnvironmentRows(projection),
-              store.readIndexedArtifactRows(projection),
+              store.readIndexedArtifactRows(projection, { runId }),
               store.readIndexedMarkRows(projection),
               store.readIndexedOutcomeIndex(projection),
             ]);
@@ -161,7 +161,7 @@ function queryRouterProjection(store) {
             return {
               run,
               bindings: bindingRows(projection).filter((row) => stringValue(row.run_id) === runId),
-              artifacts: allArtifacts.filter((row) => stringValue(row.run_id ?? row.meta?.run_id) === runId),
+              artifacts,
               marks: allMarks.filter((row) => stringValue(row.run_id ?? row.meta?.run_id) === runId),
               checkpoints: recordCheckpointRowsFor(projection, runId, outcomeIndex ?? new Map())
                 ?? (await store.readIndexedRunCheckpointRows(projection, runId))
