@@ -5975,7 +5975,9 @@ mod tests {
             .collect::<Vec<_>>();
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
-            if !entry.file_type().unwrap().is_dir() {
+            if !entry.file_type().unwrap().is_dir()
+                || !entry.path().join("interface.json").is_file()
+            {
                 continue;
             }
             let id = entry.file_name().into_string().unwrap();
