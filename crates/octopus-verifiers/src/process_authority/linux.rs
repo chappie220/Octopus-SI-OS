@@ -1292,8 +1292,8 @@ mod tests {
             payload.len()
         );
         assert!(
-            (payload.len() as u64) < 300 * 1024,
-            "expected compact deduplicated 81-file policy well under 300 KiB, got {} bytes",
+            (payload.len() as u64) < MAX_REQUEST_BYTES / 8,
+            "expected the 81-file publication policy to use less than one eighth of the request limit, got {} bytes",
             payload.len()
         );
         let profile_text = policy
@@ -1308,8 +1308,8 @@ mod tests {
             "expected coalesced .octopus-publication AppArmor rules for 81-file batch"
         );
         assert!(
-            profile_text.len() < 40 * 1024,
-            "expected compact coalesced AppArmor profile text, got {} bytes",
+            profile_text.len() < 64 * 1024,
+            "expected the coalesced AppArmor policy to budget for exact publication history rules, got {} bytes",
             profile_text.len()
         );
     }
