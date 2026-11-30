@@ -8,8 +8,8 @@ mod ui;
 
 use client::Session;
 use octopus_protocol::{
-    Action, Agent, CodexPluginState, Conversation, CreateAgent, CreateProject, CreateTask,
-    MainOptions, MainSettings, Overview, Project, SaveMainSettings, SendMessage, Task,
+    Action, Agent, AgentMemory, CodexPluginState, Conversation, CreateAgent, CreateProject,
+    CreateTask, MainOptions, MainSettings, Overview, Project, SaveMainSettings, SendMessage, Task,
 };
 use serde::Serialize;
 use ui::frame;
@@ -28,6 +28,7 @@ pub struct App {
     conversation: Option<Conversation>,
     settings: Option<MainSettings>,
     plugin: Option<CodexPluginState>,
+    memory_revision: String,
     fields: Fields,
     pending: Option<Work>,
     busy: bool,
@@ -40,6 +41,8 @@ enum Work {
     Connect(String, String),
     Refresh(Option<String>),
     NewProject(CreateProject),
+    ReadMemory(String),
+    SaveMemory(String, AgentMemory),
     SaveAgent(Option<String>, CreateAgent),
     NewTask(CreateTask),
     Send(String, SendMessage),
@@ -56,6 +59,7 @@ struct Update {
     conversation: Option<Conversation>,
     settings: Option<MainSettings>,
     plugin: Option<CodexPluginState>,
+    memory: Option<AgentMemory>,
     clear_fields: bool,
 }
 
@@ -173,7 +177,9 @@ impl App {
             }
             "back" => match &self.screen {
                 Screen::Menu => self.go(self.before_menu.clone()),
-                Screen::NewAgent | Screen::EditAgent(_) => self.go(Screen::Agents),
+                Screen::NewAgent | Screen::EditAgent(_) | Screen::Memory(_) => {
+                    self.go(Screen::Agents)
+                }
                 Screen::NewProject => self.go(Screen::Projects),
                 Screen::NewTask(project) => self.go(Screen::Tasks(project.clone())),
                 Screen::Task(id) if id == "home" => self.go(Screen::Home),
@@ -241,6 +247,20 @@ impl App {
                         ("provider".into(), agent.provider.as_str().into()),
                         ("commands".into(), agent.workspace_commands.to_string()),
                     ]);
+                }
+            }
+            event if event.starts_with("memory:") => {
+                self.queue(Work::ReadMemory(event["memory:".len()..].into()));
+            }
+            "save_memory" => {
+                if let Screen::Memory(id) = &self.screen {
+                    self.queue(Work::SaveMemory(
+                        id.clone(),
+                        AgentMemory {
+                            text: field("memory"),
+                            revision: self.memory_revision.clone(),
+                        },
+                    ));
                 }
             }
             "new_agent" => self.go(Screen::NewAgent),
@@ -350,6 +370,10 @@ impl App {
                     self.fields.clear();
                     self.retry = None;
                 }
+                if let Some(memory) = update.memory {
+                    self.memory_revision = memory.revision;
+                    self.fields.insert("memory".into(), memory.text);
+                }
                 self.workspace = Some(update.workspace);
                 self.conversation = update.conversation;
                 if let Some(settings) = update.settings {
@@ -370,6 +394,7 @@ impl App {
 }
 
 fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
+    let mut memory = None;
     let mut connected = None;
     let mut screen = None;
     let mut clear_fields = true;
@@ -395,6 +420,16 @@ fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
         Work::NewProject(input) => {
             session.post::<Project>("/projects", &input)?;
             screen = Some(Screen::Projects);
+            None
+        }
+        Work::ReadMemory(id) => {
+            memory = Some(session.get(&format!("/agents/{id}/memory"), false)?);
+            screen = Some(Screen::Memory(id));
+            None
+        }
+        Work::SaveMemory(id, input) => {
+            session.post::<AgentMemory>(&format!("/agents/{id}/memory"), &input)?;
+            screen = Some(Screen::Agents);
             None
         }
         Work::SaveAgent(id, input) => {
@@ -437,6 +472,7 @@ fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
         .map(|task| session.task(task))
         .transpose()?;
     Ok(Update {
+        memory,
         session: connected,
         screen,
         workspace,

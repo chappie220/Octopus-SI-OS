@@ -24,6 +24,7 @@ pub enum Screen {
     NewProject,
     NewAgent,
     EditAgent(String),
+    Memory(String),
     NewTask(Option<String>),
 }
 
@@ -49,6 +50,7 @@ impl Screen {
             Self::Drivers => "Drivers",
             Self::NewProject => "New Project",
             Self::NewAgent => "New Agent",
+            Self::Memory(_) => "Long-term memory",
             Self::EditAgent(_) => "Edit Agent",
             Self::NewTask(_) => "New Task",
         }
@@ -156,6 +158,7 @@ pub(super) fn frame(app: &App) -> Frame {
             Screen::NewTask(None) => Some("task_canvas".into()),
             Screen::NewProject => Some("new_project".into()),
             Screen::NewAgent => Some("new_agent".into()),
+            Screen::Memory(id) => Some(format!("memory:{id}")),
             Screen::EditAgent(id) => Some(format!("edit_agent:{id}")),
             other => Some(format!("open:{}", other.title())),
         },
@@ -374,6 +377,11 @@ pub(super) fn frame(app: &App) -> Frame {
                         &format!("edit_agent:{}", agent.id),
                         !busy,
                     ));
+                    frame.body.push(button(
+                        language.text("Long-term memory"),
+                        &format!("memory:{}", agent.id),
+                        !busy,
+                    ));
                 }
             }
         }
@@ -443,6 +451,20 @@ pub(super) fn frame(app: &App) -> Frame {
                 "save_project",
                 !busy,
             ));
+        }
+        Screen::Memory(id) => {
+            if let Some(agent) =
+                workspace.and_then(|w| w.agents.iter().find(|agent| &agent.id == id))
+            {
+                frame.body.push(note(&agent.name, false));
+            }
+            frame.body.push(note(language.text("Shared across this agent’s chats. Send /remember followed by a note to append it."), true));
+            frame
+                .body
+                .push(input(fields, "memory", "MEMORY.md", "multiline"));
+            frame
+                .body
+                .push(button(language.text("Save changes"), "save_memory", !busy));
         }
         Screen::NewAgent | Screen::EditAgent(_) => {
             frame

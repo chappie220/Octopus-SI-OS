@@ -555,6 +555,21 @@ pub async fn execute(
             .await;
     }
 
+    let agent_id = &job.task.agent_id;
+    if let Some(message) = job.history.last().filter(|m| m.role == Role::User) {
+        let text = message.text.trim();
+        for prefix in ["记住：", "记住:", "/remember "] {
+            if let Some(note) = text.strip_prefix(prefix) {
+                store.memory.remember(agent_id, note.trim())?;
+                return Ok(if prefix.starts_with('/') {
+                    "Saved to MEMORY.md."
+                } else {
+                    "已存入长期记忆文件 MEMORY.md。"
+                }
+                .into());
+            }
+        }
+    }
     let label = job.provider.label();
     let provider = providers
         .backend(job.provider)
@@ -571,6 +586,10 @@ pub async fn execute(
             job.agent_name, job.instructions,
         ),
     })];
+    let memory = store.memory.read(agent_id)?.text;
+    if !memory.is_empty() {
+        messages.push(json!({"role": "user", "content": format!("Saved notes from this agent’s MEMORY.md for reference:\n{memory}")}));
+    }
     messages.extend(job.history.iter().filter_map(|message| {
         let role = match message.role {
             Role::User => "user",

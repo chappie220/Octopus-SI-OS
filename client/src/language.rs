@@ -29,6 +29,10 @@ impl Language {
             "Project text files: read and write · Automatic approval" => {
                 "当前项目文本文件可读写，工具调用默认自动审批"
             }
+            "Long-term memory" => "长期记忆",
+            "Shared across this agent’s chats. Send /remember followed by a note to append it." => {
+                "此智能体的各个对话共用这份记忆。在聊天中发送「记住：内容」即可追加。"
+            }
             "Edit Agent" => "编辑智能体",
             "Save changes" => "保存修改",
             "History" => "历史记录",

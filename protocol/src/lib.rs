@@ -2,6 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentMemory {
+    pub text: String,
+    pub revision: String,
+}
+
 pub const API: &str = "/api/v1";
 pub const MESSAGE_BYTES: usize = 32_768;
 

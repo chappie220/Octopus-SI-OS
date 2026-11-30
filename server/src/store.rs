@@ -9,7 +9,10 @@ use octopus_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
-pub struct Store(Mutex<Connection>);
+pub struct Store {
+    db: Mutex<Connection>,
+    pub memory: crate::memory::MemoryFiles,
+}
 
 pub struct Job {
     pub agent_name: String,
@@ -82,11 +85,14 @@ impl Store {
             "INSERT OR IGNORE INTO tasks VALUES ('home', 'Home', 'home', 'octopus', 'idle', 'chat')",
             [],
         )?;
-        Ok(Self(Mutex::new(db)))
+        Ok(Self {
+            db: Mutex::new(db),
+            memory: crate::memory::MemoryFiles::new(path.with_file_name("memories")),
+        })
     }
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.0
+        self.db
             .lock()
             .map_err(|_| anyhow::anyhow!("state database lock was lost"))
     }

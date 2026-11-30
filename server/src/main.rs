@@ -2,6 +2,7 @@
 
 mod codex;
 mod codex_plugin;
+mod memory;
 mod model;
 mod sandbox;
 mod store;
@@ -127,6 +128,7 @@ async fn serve() -> Result<()> {
         .route("/projects", post(create_project))
         .route("/agents", post(create_agent))
         .route("/agents/{id}", post(update_agent))
+        .route("/agents/{id}/memory", get(read_memory).post(save_memory))
         .route("/tasks", post(create_task))
         .route("/tasks/{id}", get(conversation))
         .route("/tasks/{id}/messages", post(send))
@@ -390,6 +392,30 @@ async fn create_project(
     respond(
         name(&input.name).and_then(|name| state.store.create_project(name)),
         StatusCode::BAD_REQUEST,
+    )
+}
+
+async fn read_memory(State(state): State<StateData>, RoutePath(id): RoutePath<String>) -> Response {
+    respond(
+        state
+            .store
+            .agent_model(&id)
+            .and_then(|_| state.store.memory.read(&id)),
+        StatusCode::BAD_REQUEST,
+    )
+}
+
+async fn save_memory(
+    State(state): State<StateData>,
+    RoutePath(id): RoutePath<String>,
+    Json(input): Json<octopus_protocol::AgentMemory>,
+) -> Response {
+    respond(
+        state
+            .store
+            .agent_model(&id)
+            .and_then(|_| state.store.memory.edit(&id, &input.revision, input.text)),
+        StatusCode::CONFLICT,
     )
 }
 

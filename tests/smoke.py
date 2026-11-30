@@ -23,6 +23,8 @@ class ModelFixture(BaseHTTPRequestHandler):
         response = {"message": {"role": "assistant", "content": " | ".join(trail)}}
         if trail[-1] == "verify configured agent":
             response["message"]["content"] = json.dumps([request["model"], request["messages"][0]["content"]])
+        if trail[-1] == "verify recalled notes":
+            response["message"]["content"] = json.dumps(trail)
         body = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -135,6 +137,16 @@ def check(binary, sandbox):
             assert router_agent["provider"] == "openrouter"
             request(f"/api/v1/tasks/{task['id']}/messages", {"id": str(uuid4()), "text": "third"})
             assert settled(task["id"])[-1]["text"] == "first | second | third"
+            memory = "/api/v1/agents/octopus/memory"
+            initial = request(memory)
+            request("/api/v1/tasks/home/messages", {"id": str(uuid4()), "text": "记住：默认使用中文。"})
+            assert "MEMORY.md" in settled("home")[-1]["text"]
+            saved_note = request(memory)
+            assert "默认使用中文。" in saved_note["text"]
+            request(memory, dict(initial, text="stale draft"), status=409)
+            request(memory, dict(saved_note, text="a" * 16385), status=409)
+            request(memory, dict(saved_note, text="默认使用中文。\n- 用公制单位"))
+            assert (Path(data) / "memories/octopus/MEMORY.md").read_text() == "默认使用中文。\n- 用公制单位"
             for agent_id in ("octopus", agent["id"]):
                 updated = request("/api/v1/agents/" + agent_id, {
                     "name": "Edited agent", "model": "custom-model", "provider": "ollama",
@@ -150,6 +162,14 @@ def check(binary, sandbox):
                 request(f"/api/v1/tasks/{task_id}/messages", {"id":str(uuid4()),"text":"verify configured agent"})
                 model_id, instructions = json.loads(settled(task_id)[-1]["text"])
                 assert model_id == "custom-model" and "Keep a journal." in instructions
+            for agent_id in ("octopus", agent["id"]):
+                fresh = dict(task, id=str(uuid4()), agent_id=agent_id, text="verify recalled notes")
+                request("/api/v1/tasks", fresh)
+                recalled = json.loads(settled(fresh["id"])[-1]["text"])
+                assert any("用公制单位" in entry for entry in recalled) == (agent_id == "octopus")
+            request(memory, dict(request(memory), text=""))
+            assert request(memory)["text"] == ""
+            print("Verified explicit memory capture, file edits, conflicts, clearing and isolated cross-task recall after restart.")
             print("Verified edits survive restart and both Home and existing tasks use the updated model and instructions.")
             print("Verified task lifecycle, Ollama, legacy data migration, and per-Agent provider selection.")
             if sandbox:
