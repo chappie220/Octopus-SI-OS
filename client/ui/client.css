@@ -148,3 +148,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 }
 .forward .glyph {transform:rotate(180deg)}
 .app-titlebar .icon-button:disabled {opacity:.24}
+.home-edit {display:inline-flex;align-items:center;gap:4px;color:var(--text-soft);font-size:12px;padding:3px 8px;border-radius:6px}
+.home-edit:hover {background:#f1f1f2}
+.home-edit .glyph {width:13px;height:13px}
+.catalog-item {min-width:0;overflow-wrap:anywhere}

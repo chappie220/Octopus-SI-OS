@@ -86,6 +86,8 @@ pub struct Project {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
+    #[serde(default)]
+    pub instructions: String,
     pub id: String,
     pub name: String,
     pub model: String,

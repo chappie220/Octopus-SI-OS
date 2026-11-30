@@ -16,7 +16,7 @@
   const labels = {Home:'主页', Tasks:'任务', Applications:'应用', Plugins:'插件', Drivers:'驱动', Settings:'设置',
     'New Task':'新建任务', Forward:'前进', Back:'返回', Navigation:'导航', History:'历史记录', Language:'语言', Disconnect:'断开连接', Send:'发送',
     Search:'搜索', General:'通用', Project:'项目', Agent:'智能体', 'System language':'跟随系统', 'Task options':'任务选项',
-    'Copy Markdown':'复制 Markdown', 'No matches':'没有匹配结果', Activity:'活动', Options:'选项', 'Server address':'服务器地址'};
+    'Copy Markdown':'复制 Markdown', 'No matches':'没有匹配结果', 'Edit Home agent':'编辑主页智能体', Activity:'活动', Options:'选项', 'Server address':'服务器地址'};
   const t = label => locale.toLowerCase().startsWith('zh') ? labels[label] || label : label;
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -237,6 +237,7 @@
     const scene=el('div','voice-home-scene');
     const heading=box('header','voice-session-heading',el('h1','',frame.heading));
     if(frame.home_environment)heading.append(box('div','voice-session-status',el('span','',frame.home_environment)));
+    heading.append(button(t('Edit Home agent'),()=>submit('edit_agent:octopus'),'home-edit','settings'));
     const content=el('div','home-response-stage__content');
     if(!frame.welcome_mark)content.append(box('article','home-response-output',...frame.body.map(control)));
     const scroll=box('div','home-response-stage__viewport',content);scroll.dataset.scroll='';

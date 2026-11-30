@@ -21,6 +21,8 @@ class ModelFixture(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         trail = [m["content"] for m in request["messages"] if m["role"] == "user"]
         response = {"message": {"role": "assistant", "content": " | ".join(trail)}}
+        if trail[-1] == "verify configured agent":
+            response["message"]["content"] = json.dumps([request["model"], request["messages"][0]["content"]])
         body = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -133,6 +135,22 @@ def check(binary, sandbox):
             assert router_agent["provider"] == "openrouter"
             request(f"/api/v1/tasks/{task['id']}/messages", {"id": str(uuid4()), "text": "third"})
             assert settled(task["id"])[-1]["text"] == "first | second | third"
+            for agent_id in ("octopus", agent["id"]):
+                updated = request("/api/v1/agents/" + agent_id, {
+                    "name": "Edited agent", "model": "custom-model", "provider": "ollama",
+                    "instructions": "Keep a journal.", "workspace_commands": False,
+                })
+                assert updated["id"] == agent_id and updated["instructions"] == "Keep a journal."
+            runtime.terminate()
+            assert runtime.wait(timeout=20) == 0
+            runtime, origin = start()
+            saved = {item["id"]:item for item in request("/api/v1/overview")["agents"]}
+            assert saved["octopus"]["model"] == "custom-model" and saved[agent["id"]]["name"] == "Edited agent"
+            for task_id in ("home", task["id"]):
+                request(f"/api/v1/tasks/{task_id}/messages", {"id":str(uuid4()),"text":"verify configured agent"})
+                model_id, instructions = json.loads(settled(task_id)[-1]["text"])
+                assert model_id == "custom-model" and "Keep a journal." in instructions
+            print("Verified edits survive restart and both Home and existing tasks use the updated model and instructions.")
             print("Verified task lifecycle, Ollama, legacy data migration, and per-Agent provider selection.")
             if sandbox:
                 print("Verified Debian Slim execution and Project workspace isolation with rootless Podman and crun.")

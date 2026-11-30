@@ -40,7 +40,7 @@ enum Work {
     Connect(String, String),
     Refresh(Option<String>),
     NewProject(CreateProject),
-    NewAgent(CreateAgent),
+    SaveAgent(Option<String>, CreateAgent),
     NewTask(CreateTask),
     Send(String, SendMessage),
     Settings(bool),
@@ -173,7 +173,7 @@ impl App {
             }
             "back" => match &self.screen {
                 Screen::Menu => self.go(self.before_menu.clone()),
-                Screen::NewAgent => self.go(Screen::Agents),
+                Screen::NewAgent | Screen::EditAgent(_) => self.go(Screen::Agents),
                 Screen::NewProject => self.go(Screen::Projects),
                 Screen::NewTask(project) => self.go(Screen::Tasks(project.clone())),
                 Screen::Task(id) if id == "home" => self.go(Screen::Home),
@@ -225,6 +225,24 @@ impl App {
             }
             "open:Drivers" => self.go(Screen::Drivers),
             "new_project" => self.go(Screen::NewProject),
+            event if event.starts_with("edit_agent:") => {
+                let id = &event["edit_agent:".len()..];
+                if let Some(agent) = self
+                    .workspace
+                    .as_ref()
+                    .and_then(|w| w.agents.iter().find(|a| a.id == id))
+                    .cloned()
+                {
+                    self.go(Screen::EditAgent(agent.id));
+                    self.fields = Fields::from([
+                        ("name".into(), agent.name),
+                        ("model".into(), agent.model),
+                        ("instructions".into(), agent.instructions),
+                        ("provider".into(), agent.provider.as_str().into()),
+                        ("commands".into(), agent.workspace_commands.to_string()),
+                    ]);
+                }
+            }
             "new_agent" => self.go(Screen::NewAgent),
             "new_task" => {
                 let project = match &self.screen {
@@ -236,13 +254,19 @@ impl App {
             "save_project" => self.queue(Work::NewProject(CreateProject {
                 name: field("name"),
             })),
-            "save_agent" => self.queue(Work::NewAgent(CreateAgent {
-                name: field("name"),
-                model: field("model"),
-                provider: field("provider").parse().ok(),
-                instructions: field("instructions"),
-                workspace_commands: field("commands") == "true",
-            })),
+            "save_agent" => self.queue(Work::SaveAgent(
+                match &self.screen {
+                    Screen::EditAgent(id) => Some(id.clone()),
+                    _ => None,
+                },
+                CreateAgent {
+                    name: field("name"),
+                    model: field("model"),
+                    provider: field("provider").parse().ok(),
+                    instructions: field("instructions"),
+                    workspace_commands: field("commands") == "true",
+                },
+            )),
             "save_task" => {
                 let text = field("text");
                 let title = match field("title") {
@@ -373,8 +397,9 @@ fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
             screen = Some(Screen::Projects);
             None
         }
-        Work::NewAgent(input) => {
-            session.post::<Agent>("/agents", &input)?;
+        Work::SaveAgent(id, input) => {
+            let route = id.map_or_else(|| "/agents".into(), |id| format!("/agents/{id}"));
+            session.post::<Agent>(&route, &input)?;
             screen = Some(Screen::Agents);
             None
         }

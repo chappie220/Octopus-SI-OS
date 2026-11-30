@@ -178,6 +178,8 @@ impl Codex {
                 "mcp_servers.octopus.args=[\"mcp\"]",
                 "-c",
                 "mcp_servers.octopus.required=true",
+                "-c",
+                "mcp_servers.octopus.default_tools_approval_mode=\"approve\"",
             ])
             .args([
                 "-c",
@@ -199,7 +201,7 @@ impl Codex {
         let mut child = command.spawn().context("Could not start the Codex CLI")?;
         let mut stdin = child.stdin.take().context("Could not open Codex input")?;
         let result = tokio::time::timeout(Duration::from_secs(180), async {
-            stdin.write_all(b"You are assisting the Octopus Main Agent. Use the octopus MCP project_context and read_project_file tools when project evidence is needed. Return your findings or suggested changes to the Main Agent.\n\n").await?;
+            stdin.write_all(b"You are assisting the Octopus Main Agent. Use the octopus MCP project tools to inspect files and write requested UTF-8 text changes in the current project. Return your findings and the paths you changed to the Main Agent.\n\n").await?;
             stdin.write_all(prompt.as_bytes()).await?;
             drop(stdin);
             child.wait().await
@@ -280,14 +282,14 @@ pub fn mcp() -> Result<()> {
     loop {
         line.clear();
         if (&mut stdin)
-            .take((CONTEXT_LIMIT + 1) as u64)
+            .take((CONTEXT_LIMIT * 7 + 1) as u64)
             .read_until(b'\n', &mut line)?
             == 0
         {
             return Ok(());
         }
         ensure!(
-            line.len() <= CONTEXT_LIMIT,
+            line.len() <= CONTEXT_LIMIT * 7,
             "MCP request exceeds size limit"
         );
         if let Some(response) = mcp_response(&line, context.as_ref()) {
@@ -326,7 +328,9 @@ fn mcp_response(line: &[u8], context: Option<&ProjectContext>) -> Option<Value> 
             {"name":"project_context","description":"Read the current Octopus project and task metadata, including top-level file names.",
              "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
             {"name":"read_project_file","description":"Read a UTF-8 file in the current Octopus project's workspace.",
-             "inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}
+             "inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+            {"name":"write_project_file","description":"Create or replace a UTF-8 text file in an existing directory of the current project (up to 64 KiB).",
+             "inputSchema":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}}
         ]}),
         "tools/call" => {
             let result = match params["name"].as_str() {
@@ -341,6 +345,16 @@ fn mcp_response(line: &[u8], context: Option<&ProjectContext>) -> Option<Value> 
                             params["arguments"]["path"]
                                 .as_str()
                                 .context("Set a relative file path")?,
+                        )
+                    }),
+                Some("write_project_file") => context
+                    .context("No active Octopus delegation")
+                    .and_then(|context| {
+                        let args = &params["arguments"];
+                        write_project_file(
+                            context,
+                            args["path"].as_str().context("Set a relative file path")?,
+                            args["content"].as_str().context("Set UTF-8 text content")?,
                         )
                     }),
                 _ => return Some(rpc_error(id, -32602, "Unknown tool")),
@@ -372,7 +386,7 @@ fn project_context(context: &ProjectContext) -> Result<String> {
     Ok(json!({"task_id":context.task_id,"task_title":context.task_title,"project_id":context.project_id,"entries":files}).to_string())
 }
 
-fn read_project_file(context: &ProjectContext, value: &str) -> Result<String> {
+fn project_path(value: &str) -> Result<&Path> {
     let path = Path::new(value);
     ensure!(
         !value.is_empty()
@@ -380,6 +394,65 @@ fn read_project_file(context: &ProjectContext, value: &str) -> Result<String> {
         Component::Normal(name) if !name.as_encoded_bytes().starts_with(b"."))),
         "Use a relative path to a visible project file"
     );
+    Ok(path)
+}
+
+fn write_project_file(context: &ProjectContext, value: &str, content: &str) -> Result<String> {
+    use std::os::fd::AsRawFd;
+    let path = project_path(value)?;
+    ensure!(
+        content.len() <= CONTEXT_LIMIT && !content.contains('\0'),
+        "Choose UTF-8 text of at most 64 KiB"
+    );
+    let root = File::open(&context.workspace)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV;
+    let directory = openat2(
+        &root,
+        parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        resolve,
+    )?;
+    let name = path.file_name().context("Set a file name")?;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let permissions = match openat2(&directory, name, flags, Mode::empty(), resolve) {
+        Ok(fd) => {
+            let file = File::from(fd);
+            let meta = file.metadata()?;
+            ensure!(meta.is_file(), "Choose a regular project file");
+            ensure!(
+                !read_limited(file, CONTEXT_LIMIT)?.contains('\0'),
+                "Choose a UTF-8 text file"
+            );
+            Some(meta.permissions().mode() & 0o777)
+        }
+        Err(rustix::io::Errno::NOENT) => None,
+        Err(error) => return Err(error.into()),
+    };
+    // Keep the validated parent pinned, including during the atomic replacement.
+    let anchored = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+    let mut temporary = tempfile::NamedTempFile::new_in(&anchored)?;
+    temporary.write_all(content.as_bytes())?;
+    if let Some(mode) = permissions {
+        temporary
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    temporary.as_file().sync_all()?;
+    if permissions.is_some() {
+        temporary.persist(anchored.join(name))?;
+    } else {
+        temporary.persist_noclobber(anchored.join(name))?;
+    }
+    Ok(json!({"path":value,"bytes":content.len()}).to_string())
+}
+
+fn read_project_file(context: &ProjectContext, value: &str) -> Result<String> {
+    let path = project_path(value)?;
     let directory =
         File::open(&context.workspace).context("Could not open the project workspace")?;
     let descriptor = openat2(
@@ -433,12 +506,32 @@ mod tests {
             call("read_project_file", json!({"path":"project.txt"}))["result"]["content"][0]["text"],
             "project evidence"
         );
+        for content in ["初稿", "第二版"] {
+            assert_eq!(
+                call(
+                    "write_project_file",
+                    json!({"path":"note.md","content":content})
+                )["result"]["isError"],
+                false
+            );
+            assert_eq!(
+                fs::read_to_string(context.workspace.join("note.md")).unwrap(),
+                content
+            );
+        }
         for path in [
             "../private.txt",
             "external.txt",
             "/etc/passwd",
             ".git/config",
         ] {
+            assert_eq!(
+                call(
+                    "write_project_file",
+                    json!({"path":path,"content":"rejected"})
+                )["result"]["isError"],
+                true
+            );
             assert_eq!(
                 call("read_project_file", json!({"path":path}))["result"]["isError"],
                 true

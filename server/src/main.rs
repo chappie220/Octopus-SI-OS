@@ -39,7 +39,6 @@ struct StateData {
     store: Arc<Store>,
     queued: Arc<Notify>,
     providers: Arc<Providers>,
-    main_model: String,
     codex: Arc<codex_plugin::Plugin>,
     applications: Vec<Application>,
     token_hash: [u8; 32],
@@ -113,7 +112,6 @@ async fn serve() -> Result<()> {
         store,
         queued: Arc::new(Notify::new()),
         providers,
-        main_model: default_model,
         codex,
         applications,
         token_hash,
@@ -128,6 +126,7 @@ async fn serve() -> Result<()> {
         .route("/plugins/codex/{action}", post(codex_action))
         .route("/projects", post(create_project))
         .route("/agents", post(create_agent))
+        .route("/agents/{id}", post(update_agent))
         .route("/tasks", post(create_task))
         .route("/tasks/{id}", get(conversation))
         .route("/tasks/{id}/messages", post(send))
@@ -253,7 +252,10 @@ async fn authenticate(State(state): State<StateData>, request: Request, next: Ne
 }
 
 async fn overview(State(state): State<StateData>) -> Response {
-    let default = state.providers.default;
+    let (default, _) = match state.store.agent_model("octopus") {
+        Ok(value) => value,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
     let provider = state.providers.has(default).then(|| default.label().into());
     respond(
         state
@@ -286,19 +288,22 @@ async fn read_main_settings(
     State(state): State<StateData>,
     Query(query): Query<CapabilityQuery>,
 ) -> Response {
+    let (provider, model) = match state.store.agent_model("octopus") {
+        Ok(value) => value,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
     let capabilities = state
         .providers
-        .capabilities(&state.main_model, query.refresh)
+        .capabilities(provider, &model, query.refresh)
         .await
         .ok();
-    let provider = state.providers.default;
     respond(
         state
             .store
-            .main_options(provider, &state.main_model)
+            .main_options(provider, &model)
             .map(|options| MainSettings {
                 provider,
-                model: state.main_model,
+                model,
                 capabilities,
                 options,
             }),
@@ -311,14 +316,14 @@ async fn save_main_settings(
     Json(input): Json<SaveMainSettings>,
 ) -> Response {
     let result = async {
-        let provider = state.providers.default;
+        let (provider, model) = state.store.agent_model("octopus")?;
         ensure!(
-            input.provider == provider && input.model == state.main_model,
+            input.provider == provider && input.model == model,
             "The Main model changed. Refresh settings."
         );
         let capabilities = state
             .providers
-            .capabilities(&state.main_model, false)
+            .capabilities(provider, &model, false)
             .await
             .ok();
         if let Some(reasoning) = &input.options.reasoning {
@@ -336,10 +341,10 @@ async fn save_main_settings(
         );
         state
             .store
-            .save_main_options(provider, &state.main_model, &input.options)?;
+            .save_main_options(provider, &model, &input.options)?;
         Ok(MainSettings {
             provider,
-            model: state.main_model,
+            model,
             capabilities,
             options: input.options,
         })
@@ -363,7 +368,8 @@ async fn codex_action(
     RoutePath(action): RoutePath<String>,
 ) -> Response {
     if action == "enable"
-        && let Ok(capabilities) = state.providers.capabilities(&state.main_model, false).await
+        && let Ok((provider, model)) = state.store.agent_model("octopus")
+        && let Ok(capabilities) = state.providers.capabilities(provider, &model, false).await
         && capabilities.tools == Some(false)
     {
         return error(
@@ -387,10 +393,19 @@ async fn create_project(
     )
 }
 
-async fn create_agent(
+async fn create_agent(State(state): State<StateData>, Json(input): Json<CreateAgent>) -> Response {
+    save_agent(state, None, input)
+}
+
+async fn update_agent(
     State(state): State<StateData>,
-    Json(mut input): Json<CreateAgent>,
+    RoutePath(id): RoutePath<String>,
+    Json(input): Json<CreateAgent>,
 ) -> Response {
+    save_agent(state, Some(&id), input)
+}
+
+fn save_agent(state: StateData, id: Option<&str>, mut input: CreateAgent) -> Response {
     let result = (|| {
         input.name = name(&input.name)?;
         input.model = input.model.trim().to_owned();
@@ -399,13 +414,20 @@ async fn create_agent(
             input.instructions.len() <= 8192,
             "Agent instructions exceed 8 KiB"
         );
-        let provider = input.provider.unwrap_or(state.providers.default);
+        let previous = id
+            .map(|id| state.store.agent_model(id))
+            .transpose()?
+            .map(|(provider, _)| provider);
+        let provider = input
+            .provider
+            .or(previous)
+            .unwrap_or(state.providers.default);
         ensure!(
-            input.provider.is_none() || state.providers.has(provider),
+            input.provider.is_none() || state.providers.has(provider) || previous == Some(provider),
             "{} is not configured on the Linux host",
             provider.label(),
         );
-        state.store.create_agent(input, provider)
+        state.store.save_agent(id, input, provider)
     })();
     respond(result, StatusCode::BAD_REQUEST)
 }

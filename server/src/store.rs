@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub struct Store(Mutex<Connection>);
 
 pub struct Job {
+    pub agent_name: String,
     pub task: Task,
     pub action: Action,
     pub model: String,
@@ -73,7 +74,8 @@ impl Store {
         db.execute(
             "INSERT INTO agents (id, name, model, instructions, commands, provider)
              VALUES ('octopus', 'Octopus', ?1, '', 0, ?2)
-             ON CONFLICT(id) DO UPDATE SET model=excluded.model, provider=excluded.provider",
+             ON CONFLICT(id) DO UPDATE SET model=excluded.model, provider=excluded.provider
+             WHERE NOT EXISTS (SELECT 1 FROM settings WHERE name='home_agent_customized')",
             params![model, provider.as_str()],
         )?;
         db.execute(
@@ -143,7 +145,7 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         let agents = db
-            .prepare("SELECT id, name, model, commands, provider FROM agents ORDER BY rowid")?
+            .prepare("SELECT id, name, model, commands, provider, instructions FROM agents ORDER BY rowid")?
             .query_map([], |row| {
                 Ok(Agent {
                     id: row.get(0)?,
@@ -151,6 +153,7 @@ impl Store {
                     model: row.get(2)?,
                     workspace_commands: row.get(3)?,
                     provider: provider_at(row, 4)?,
+                    instructions: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -178,24 +181,51 @@ impl Store {
         Ok(Project { id, name })
     }
 
-    pub fn create_agent(&self, input: CreateAgent, provider: ProviderKind) -> Result<Agent> {
-        let id = Uuid::new_v4().to_string();
-        self.db()?.execute(
-            "INSERT INTO agents (id, name, model, instructions, commands, provider)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                id,
-                input.name,
-                input.model,
-                input.instructions,
-                input.workspace_commands,
-                provider.as_str()
-            ],
-        )?;
+    pub fn agent_model(&self, id: &str) -> Result<(ProviderKind, String)> {
+        Ok(self.db()?.query_row(
+            "SELECT provider, model FROM agents WHERE id=?1",
+            [id],
+            |row| Ok((provider_at(row, 0)?, row.get(1)?)),
+        )?)
+    }
+
+    pub fn save_agent(
+        &self,
+        existing: Option<&str>,
+        input: CreateAgent,
+        provider: ProviderKind,
+    ) -> Result<Agent> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let id = existing
+            .map(str::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let values = params![
+            id,
+            input.name,
+            input.model,
+            input.instructions,
+            input.workspace_commands,
+            provider.as_str()
+        ];
+        if existing.is_some() {
+            let changed = tx.execute("UPDATE agents SET name=?2,model=?3,instructions=?4,commands=?5,provider=?6 WHERE id=?1",values)?;
+            ensure!(changed == 1, "Agent no longer exists");
+            if id == "octopus" {
+                tx.execute(
+                    "INSERT OR IGNORE INTO settings VALUES ('home_agent_customized','true')",
+                    [],
+                )?;
+            }
+        } else {
+            tx.execute("INSERT INTO agents (id,name,model,instructions,commands,provider) VALUES (?1,?2,?3,?4,?5,?6)",values)?;
+        }
+        tx.commit()?;
         Ok(Agent {
             id,
             name: input.name,
             model: input.model,
+            instructions: input.instructions,
             provider,
             workspace_commands: input.workspace_commands,
         })
@@ -352,7 +382,7 @@ impl Store {
         let Some(job) = tx
             .query_row(
                 "SELECT tasks.id, tasks.title, tasks.project, tasks.agent, tasks.status,
-                    tasks.action, agents.model, agents.instructions, agents.commands, agents.provider
+                    tasks.action, agents.model, agents.instructions, agents.commands, agents.provider, agents.name
              FROM tasks JOIN agents ON tasks.agent=agents.id
              WHERE tasks.status='queued'
              ORDER BY (SELECT MAX(seq) FROM messages WHERE task=tasks.id) LIMIT 1",
@@ -369,6 +399,7 @@ impl Store {
                         instructions: row.get(7)?,
                         workspace_commands: row.get(8)?,
                         provider: provider_at(row, 9)?,
+                        agent_name: row.get(10)?,
                         history: Vec::new(),
                     })
                 },

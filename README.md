@@ -50,6 +50,8 @@ API 在 `127.0.0.1:4180` 监听，可通过
 
 ## 主模型设置
 
+从主页标题下点 **编辑主页智能体**，或到 **任务 → 智能体** 点对应条目的 **编辑智能体**。可以修改名称、提供方、模型 ID、指令和工作区命令开关。修改保存在 Linux 服务端，下次运行使用新配置；已编辑过的内置智能体会在服务重启后保留配置。
+
 Android 和 Windows 连接服务端后，在 **设置** 里查看当前 Main 模型、调整思考档位。
 Octopus 从 Ollama 的 `/api/show` 或 OpenRouter 的 `/api/v1/models` 读取能力。
 选定档位后，服务端向 OpenRouter 提交 `reasoning_effort`，向 Ollama 提交 `think`。
@@ -87,8 +89,8 @@ Codex，在 `/hooks` 中检查并信任这两个 Hook，再以相同环境启动
 
 Home 和选用内置 Octopus Agent 的任务可以调用 `codex_delegate`。主 Agent 把委托交给
 `codex exec`，同时启动本地 stdio
-MCP 服务。Codex 可以查询当前 Project 信息、读取其中的普通文本文件并返回建议。
-项目文件只读，模型的终端工具关闭。活动记录显示 Hook 生命周期和 Codex 的最终回复，
+MCP 服务。Codex 可以查询当前 Project 信息、读取其中的普通文本文件并写入所请求的修改。
+Octopus MCP 工具默认自动审批，可以在当前项目已有目录中创建或更新最多 64 KiB 的 UTF-8 文本文件。模型的终端工具关闭。活动记录显示 Hook 生命周期和 Codex 的最终回复，
 项目文件会在工具读取后提交到所登录的 Codex 服务。
 
 ## Telegram

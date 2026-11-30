@@ -23,6 +23,7 @@ pub enum Screen {
     Drivers,
     NewProject,
     NewAgent,
+    EditAgent(String),
     NewTask(Option<String>),
 }
 
@@ -48,6 +49,7 @@ impl Screen {
             Self::Drivers => "Drivers",
             Self::NewProject => "New Project",
             Self::NewAgent => "New Agent",
+            Self::EditAgent(_) => "Edit Agent",
             Self::NewTask(_) => "New Task",
         }
     }
@@ -154,6 +156,7 @@ pub(super) fn frame(app: &App) -> Frame {
             Screen::NewTask(None) => Some("task_canvas".into()),
             Screen::NewProject => Some("new_project".into()),
             Screen::NewAgent => Some("new_agent".into()),
+            Screen::EditAgent(id) => Some(format!("edit_agent:{id}")),
             other => Some(format!("open:{}", other.title())),
         },
         navigation: *current != Screen::Connect,
@@ -239,6 +242,13 @@ pub(super) fn frame(app: &App) -> Frame {
         Screen::Home | Screen::Task(_) => {
             let home = *current == Screen::Home;
             frame.tail = !home;
+            if home
+                && let Some(agent) =
+                    workspace.and_then(|w| w.agents.iter().find(|a| a.id == "octopus"))
+                && agent.name != "Octopus"
+            {
+                frame.heading = agent.name.clone();
+            }
             if let Some(value) = conversation {
                 if matches!(current, Screen::Task(id) if id == "home") {
                     frame.heading = language.text("History").into();
@@ -359,6 +369,11 @@ pub(super) fn frame(app: &App) -> Frame {
                         format!("{provider} · {model}")
                     };
                     frame.body.push(note(&detail, true));
+                    frame.body.push(button(
+                        language.text("Edit Agent"),
+                        &format!("edit_agent:{}", agent.id),
+                        !busy,
+                    ));
                 }
             }
         }
@@ -429,27 +444,31 @@ pub(super) fn frame(app: &App) -> Frame {
                 !busy,
             ));
         }
-        Screen::NewAgent => {
+        Screen::NewAgent | Screen::EditAgent(_) => {
             frame
                 .body
                 .push(input(fields, "name", language.text("Agent name"), "text"));
-            if let Some(workspace) = workspace
-                && let Some(default) = workspace
-                    .providers
+            if let Some(workspace) = workspace {
+                let mut providers = workspace.providers.clone();
+                if let Screen::EditAgent(id) = current
+                    && let Some(agent) = workspace.agents.iter().find(|a| &a.id == id)
+                    && !providers.contains(&agent.provider)
+                {
+                    providers.push(agent.provider);
+                }
+                if let Some(default) = providers
                     .iter()
-                    .find(|provider| workspace.provider.as_deref() == Some(provider.label()))
-                    .or_else(|| workspace.providers.first())
-            {
-                frame.body.push(choice(
-                    fields,
-                    "provider",
-                    language.text("Provider"),
-                    default.as_str(),
-                    workspace
-                        .providers
-                        .iter()
-                        .map(|provider| (provider.as_str(), provider.label())),
-                ));
+                    .find(|p| workspace.provider.as_deref() == Some(p.label()))
+                    .or(providers.first())
+                {
+                    frame.body.push(choice(
+                        fields,
+                        "provider",
+                        language.text("Provider"),
+                        default.as_str(),
+                        providers.iter().map(|p| (p.as_str(), p.label())),
+                    ));
+                }
             }
             frame
                 .body
@@ -465,9 +484,15 @@ pub(super) fn frame(app: &App) -> Frame {
                 "commands",
                 language.text("Allow workspace commands"),
             ));
-            frame
-                .body
-                .push(button(language.text("Create Agent"), "save_agent", !busy));
+            frame.body.push(button(
+                language.text(if matches!(current, Screen::EditAgent(_)) {
+                    "Save changes"
+                } else {
+                    "Create Agent"
+                }),
+                "save_agent",
+                !busy,
+            ));
         }
         Screen::NewTask(project) => {
             if let Some(workspace) = workspace {
@@ -641,6 +666,12 @@ fn plugin_panel(language: Language, plugin: Option<&CodexPluginState>, busy: boo
         note(t("Main Agent tool · Hooks + MCP"), true),
     ];
     if let Some(plugin) = plugin {
+        if plugin.enabled {
+            rows.push(note(
+                t("Project text files: read and write · Automatic approval"),
+                true,
+            ));
+        }
         if let Some(notice) = &plugin.notice {
             rows.push(note(language.text(notice), true));
         }

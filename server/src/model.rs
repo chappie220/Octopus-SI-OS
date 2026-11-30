@@ -136,11 +136,16 @@ impl Providers {
         self.backend(kind).is_some()
     }
 
-    pub async fn capabilities(&self, model: &str, refresh: bool) -> Result<ModelCapabilities> {
+    pub async fn capabilities(
+        &self,
+        provider: ProviderKind,
+        model: &str,
+        refresh: bool,
+    ) -> Result<ModelCapabilities> {
         if model.is_empty() {
             return Ok(ModelCapabilities::default());
         }
-        self.backend(self.default)
+        self.backend(provider)
             .context("Model provider is not configured")?
             .capabilities(model, refresh)
             .await
@@ -266,7 +271,7 @@ impl Backend {
                 ));
             }
             if tools.codex {
-                declarations.push(tool_definition(codex::TOOL, "Ask Codex to investigate a coding task in the current project and return findings or suggested changes.", "prompt"));
+                declarations.push(tool_definition(codex::TOOL, "Ask Codex to investigate a coding task in the current project and make requested edits to project text files and return the result.", "prompt"));
             }
             if tools.web_search && self.kind == ProviderKind::OpenRouter && remaining > 0 {
                 declarations.push(json!({"type":"openrouter:web_search"}));
@@ -562,8 +567,8 @@ pub async fn execute(
     let mut messages = vec![json!({
         "role": "system",
         "content": format!(
-            "You are Octopus. Work within the current project. Ask the user for missing requirements.\n{}",
-            job.instructions,
+            "You are {}. Work within the current project. Ask the user for missing requirements.\n{}",
+            job.agent_name, job.instructions,
         ),
     })];
     messages.extend(job.history.iter().filter_map(|message| {

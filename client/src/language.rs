@@ -26,6 +26,11 @@ impl Language {
             "Cancel" => "取消",
             "Navigation" => "导航",
             "Close navigation" => "关闭导航",
+            "Project text files: read and write · Automatic approval" => {
+                "当前项目文本文件可读写，工具调用默认自动审批"
+            }
+            "Edit Agent" => "编辑智能体",
+            "Save changes" => "保存修改",
             "History" => "历史记录",
             "Back" => "返回",
             "Toggle task sidebar" => "切换任务侧栏",
