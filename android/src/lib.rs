@@ -157,6 +157,7 @@ impl App {
             "save_agent" => self.queue(Work::NewAgent(CreateAgent {
                 name: field("name"),
                 model: field("model"),
+                provider: field("provider").parse().ok(),
                 instructions: field("instructions"),
                 workspace_commands: field("commands") == "true",
             })),

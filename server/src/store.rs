@@ -3,8 +3,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use octopus_protocol::{
-    Action, Agent, Conversation, CreateAgent, CreateTask, Message, Overview, Project, Role,
-    SendMessage, Status, Task,
+    Action, Agent, Conversation, CreateAgent, CreateTask, Message, Overview, Project, ProviderKind,
+    Role, SendMessage, Status, Task,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
@@ -15,13 +15,14 @@ pub struct Job {
     pub task: Task,
     pub action: Action,
     pub model: String,
+    pub provider: ProviderKind,
     pub instructions: String,
     pub workspace_commands: bool,
     pub history: Vec<Message>,
 }
 
 impl Store {
-    pub fn open(path: &Path, model: &str) -> Result<Self> {
+    pub fn open(path: &Path, model: &str, provider: ProviderKind) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch(
             "PRAGMA foreign_keys = ON;
@@ -32,7 +33,8 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS agents(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
-                instructions TEXT NOT NULL, commands INTEGER NOT NULL CHECK(commands IN (0, 1))
+                instructions TEXT NOT NULL, commands INTEGER NOT NULL CHECK(commands IN (0, 1)),
+                provider TEXT NOT NULL DEFAULT 'ollama' CHECK(provider IN ('ollama', 'openrouter'))
              );
              CREATE TABLE IF NOT EXISTS tasks(
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, project TEXT NOT NULL REFERENCES projects(id),
@@ -51,10 +53,22 @@ impl Store {
              );
              INSERT OR IGNORE INTO projects(id, name) VALUES ('home', 'Home');",
         )?;
+        let has_provider: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name='provider')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_provider {
+            db.execute_batch(
+                "ALTER TABLE agents ADD COLUMN provider TEXT NOT NULL DEFAULT 'ollama'
+                 CHECK(provider IN ('ollama', 'openrouter'));",
+            )?;
+        }
         db.execute(
-            "INSERT INTO agents VALUES ('octopus', 'Octopus', ?1, '', 0)
-             ON CONFLICT(id) DO UPDATE SET model=excluded.model",
-            [model],
+            "INSERT INTO agents (id, name, model, instructions, commands, provider)
+             VALUES ('octopus', 'Octopus', ?1, '', 0, ?2)
+             ON CONFLICT(id) DO UPDATE SET model=excluded.model, provider=excluded.provider",
+            params![model, provider.as_str()],
         )?;
         db.execute(
             "INSERT OR IGNORE INTO tasks VALUES ('home', 'Home', 'home', 'octopus', 'idle', 'chat')",
@@ -69,7 +83,12 @@ impl Store {
             .map_err(|_| anyhow::anyhow!("state database lock was lost"))
     }
 
-    pub fn overview(&self, provider: Option<String>, image: String) -> Result<Overview> {
+    pub fn overview(
+        &self,
+        provider: Option<String>,
+        providers: Vec<ProviderKind>,
+        image: String,
+    ) -> Result<Overview> {
         let db = self.db()?;
         let projects = db
             .prepare("SELECT id, name FROM projects WHERE id != 'home' ORDER BY rowid")?
@@ -81,13 +100,14 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         let agents = db
-            .prepare("SELECT id, name, model, commands FROM agents ORDER BY rowid")?
+            .prepare("SELECT id, name, model, commands, provider FROM agents ORDER BY rowid")?
             .query_map([], |row| {
                 Ok(Agent {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     model: row.get(2)?,
                     workspace_commands: row.get(3)?,
+                    provider: provider_at(row, 4)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -102,6 +122,7 @@ impl Store {
             agents,
             tasks,
             provider,
+            providers,
             image,
         })
     }
@@ -113,22 +134,25 @@ impl Store {
         Ok(Project { id, name })
     }
 
-    pub fn create_agent(&self, input: CreateAgent) -> Result<Agent> {
+    pub fn create_agent(&self, input: CreateAgent, provider: ProviderKind) -> Result<Agent> {
         let id = Uuid::new_v4().to_string();
         self.db()?.execute(
-            "INSERT INTO agents VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO agents (id, name, model, instructions, commands, provider)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 id,
                 input.name,
                 input.model,
                 input.instructions,
-                input.workspace_commands
+                input.workspace_commands,
+                provider.as_str()
             ],
         )?;
         Ok(Agent {
             id,
             name: input.name,
             model: input.model,
+            provider,
             workspace_commands: input.workspace_commands,
         })
     }
@@ -238,7 +262,7 @@ impl Store {
         let Some(job) = tx
             .query_row(
                 "SELECT tasks.id, tasks.title, tasks.project, tasks.agent, tasks.status,
-                    tasks.action, agents.model, agents.instructions, agents.commands
+                    tasks.action, agents.model, agents.instructions, agents.commands, agents.provider
              FROM tasks JOIN agents ON tasks.agent=agents.id
              WHERE tasks.status='queued'
              ORDER BY (SELECT MAX(seq) FROM messages WHERE task=tasks.id) LIMIT 1",
@@ -254,6 +278,7 @@ impl Store {
                         model: row.get(6)?,
                         instructions: row.get(7)?,
                         workspace_commands: row.get(8)?,
+                        provider: provider_at(row, 9)?,
                         history: Vec::new(),
                     })
                 },
@@ -345,6 +370,12 @@ fn find_task(db: &Connection, id: &str) -> Result<Option<Task>> {
             task_row,
         )
         .optional()?)
+}
+
+fn provider_at(row: &Row<'_>, index: usize) -> rusqlite::Result<ProviderKind> {
+    row.get::<_, String>(index)?
+        .parse()
+        .map_err(|_| rusqlite::Error::InvalidQuery)
 }
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {

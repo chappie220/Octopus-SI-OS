@@ -206,10 +206,11 @@ pub fn frame(
                     } else {
                         &agent.model
                     };
+                    let provider = agent.provider.label();
                     let detail = if agent.workspace_commands {
-                        format!("{model} · Workspace commands")
+                        format!("{provider} · {model} · Workspace commands")
                     } else {
-                        model.into()
+                        format!("{provider} · {model}")
                     };
                     frame.body.push(note(&detail, true));
                 }
@@ -241,15 +242,22 @@ pub fn frame(
             }
         }
         Screen::Applications => {
-            let provider = workspace.and_then(|workspace| workspace.provider.as_deref());
-            frame.body.push(note(
-                provider.unwrap_or("No model provider connected"),
-                false,
-            ));
-            if provider.is_some() {
-                frame
-                    .body
-                    .push(note("Model requests run on the Linux server.", true));
+            if let Some(workspace) = workspace {
+                if workspace.providers.is_empty() {
+                    frame.body.push(note(
+                        workspace
+                            .provider
+                            .as_deref()
+                            .unwrap_or("No model provider connected"),
+                        false,
+                    ));
+                }
+                for provider in &workspace.providers {
+                    frame.body.push(note(provider.label(), false));
+                    if workspace.provider.as_deref() == Some(provider.label()) {
+                        frame.body.push(note("Home provider", true));
+                    }
+                }
             }
         }
         Screen::Drivers => {
@@ -269,9 +277,26 @@ pub fn frame(
         }
         Screen::NewAgent => {
             frame.body.push(input(fields, "name", "Agent name", "text"));
-            frame
-                .body
-                .push(input(fields, "model", "Ollama model", "text"));
+            if let Some(workspace) = workspace {
+                if let Some(default) = workspace
+                    .providers
+                    .iter()
+                    .find(|provider| workspace.provider.as_deref() == Some(provider.label()))
+                    .or_else(|| workspace.providers.first())
+                {
+                    frame.body.push(choice(
+                        fields,
+                        "provider",
+                        "Provider",
+                        default.as_str(),
+                        workspace
+                            .providers
+                            .iter()
+                            .map(|provider| (provider.as_str(), provider.label())),
+                    ));
+                }
+            }
+            frame.body.push(input(fields, "model", "Model ID", "text"));
             frame
                 .body
                 .push(input(fields, "instructions", "Instructions", "multiline"));

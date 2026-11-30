@@ -45,6 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y podman crun uidmap
+      - run: cargo test --locked -p octopus
       - run: cargo build --locked --release -p octopus
       - run: podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
       - run: python3 tests/smoke.py target/release/octopus --sandbox

@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, watch};
 
-use model::Ollama;
+use model::Providers;
 use sandbox::{IMAGE, Sandbox};
 use store::Store;
 
@@ -34,7 +34,7 @@ use store::Store;
 struct StateData {
     store: Arc<Store>,
     queued: Arc<Notify>,
-    provider: Option<String>,
+    providers: Arc<Providers>,
     token_hash: [u8; 32],
 }
 
@@ -77,16 +77,17 @@ async fn serve() -> Result<()> {
     let data = data_path()?;
     let _lease = lock_data(&data)?;
     let default_model = std::env::var("OCTOPUS_MODEL").unwrap_or_default();
-    let provider = std::env::var("OCTOPUS_OLLAMA_URL")
-        .ok()
-        .map(|url| Ollama::new(&url))
-        .transpose()?;
+    let providers = Arc::new(Providers::from_env()?);
     let port: u16 = std::env::var("OCTOPUS_PORT")
         .unwrap_or_else(|_| "4180".into())
         .parse()
         .context("OCTOPUS_PORT must be a valid TCP port")?;
 
-    let store = Arc::new(Store::open(&data.join("octopus.sqlite3"), &default_model)?);
+    let store = Arc::new(Store::open(
+        &data.join("octopus.sqlite3"),
+        &default_model,
+        providers.default,
+    )?);
     let sandbox = Sandbox::open(&data)?;
     if let Err(error) = sandbox.recover(&store).await {
         eprintln!("Sandbox recovery: {error:#}");
@@ -95,7 +96,7 @@ async fn serve() -> Result<()> {
     let state = StateData {
         store,
         queued: Arc::new(Notify::new()),
-        provider: provider.as_ref().map(|_| "Ollama".into()),
+        providers,
         token_hash,
     };
     let api = Router::new()
@@ -112,7 +113,7 @@ async fn serve() -> Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     println!("Octopus listening at http://{}", listener.local_addr()?);
     let (stop, stopped) = watch::channel(false);
-    let worker = tokio::spawn(run_queue(state, provider, sandbox, stopped));
+    let worker = tokio::spawn(run_queue(state, sandbox, stopped));
     let mut worker = worker;
     let server =
         axum::serve(listener, Router::new().nest(API, api)).with_graceful_shutdown(async {
@@ -137,7 +138,6 @@ async fn serve() -> Result<()> {
 
 async fn run_queue(
     state: StateData,
-    provider: Option<Ollama>,
     sandbox: Sandbox,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
@@ -147,7 +147,7 @@ async fn run_queue(
         }
         if let Some(job) = state.store.claim()? {
             let result = tokio::select! {
-                result = model::execute(&job, provider.as_ref(), &sandbox, &state.store) => result,
+                result = model::execute(&job, &state.providers, &sandbox, &state.store) => result,
                 _ = stop.changed() => {
                     if let Err(error) = sandbox.recover(&state.store).await {
                         eprintln!("Sandbox shutdown: {error:#}");
@@ -222,8 +222,12 @@ async fn authenticate(State(state): State<StateData>, request: Request, next: Ne
 }
 
 async fn overview(State(state): State<StateData>) -> Response {
+    let default = state.providers.default;
+    let provider = state.providers.has(default).then(|| default.label().into());
     respond(
-        state.store.overview(state.provider, IMAGE.into()),
+        state
+            .store
+            .overview(provider, state.providers.available(), IMAGE.into()),
         StatusCode::INTERNAL_SERVER_ERROR,
     )
 }
@@ -250,7 +254,13 @@ async fn create_agent(
             input.instructions.len() <= 8192,
             "Agent instructions exceed 8 KiB"
         );
-        state.store.create_agent(input)
+        let provider = input.provider.unwrap_or(state.providers.default);
+        ensure!(
+            input.provider.is_none() || state.providers.has(provider),
+            "{} is not configured on the Linux host",
+            provider.label(),
+        );
+        state.store.create_agent(input, provider)
     })();
     respond(result, StatusCode::BAD_REQUEST)
 }

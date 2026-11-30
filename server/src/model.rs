@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
-use octopus_protocol::{Action, Role};
+use anyhow::{Context, Result, ensure};
+use octopus_protocol::{Action, ProviderKind, Role};
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Url};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
@@ -13,79 +15,163 @@ use crate::{
 
 const MAX_TOOL_CALLS: usize = 4;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
+const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
 
-#[derive(Clone)]
-pub struct Ollama {
+pub struct Providers {
+    backends: Vec<Backend>,
+    pub default: ProviderKind,
+}
+
+struct Backend {
+    kind: ProviderKind,
     endpoint: Url,
     client: Client,
+    authorization: Option<HeaderValue>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct ModelMessage {
-    role: String,
-    content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    tool_calls: Vec<ToolCall>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tool_name: Option<String>,
+#[derive(Deserialize)]
+struct WireCall {
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: WireFunction,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct ToolCall {
-    function: ToolFunction,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct ToolFunction {
+#[derive(Deserialize)]
+struct WireFunction {
     name: String,
     arguments: Value,
 }
 
 #[derive(Deserialize)]
-struct Reply {
-    message: ModelMessage,
+struct WorkspaceCommand {
+    command: String,
 }
 
-impl Ollama {
-    pub fn new(origin: &str) -> Result<Self> {
-        let mut endpoint = Url::parse(origin).context("Invalid OCTOPUS_OLLAMA_URL")?;
-        let localhost = matches!(
-            endpoint.host_str(),
-            Some("127.0.0.1" | "localhost" | "[::1]")
-        );
-        ensure!(
-            (endpoint.scheme() == "https" || (endpoint.scheme() == "http" && localhost))
-                && endpoint.host().is_some()
-                && endpoint.username().is_empty()
-                && endpoint.password().is_none()
-                && endpoint.path() == "/"
-                && endpoint.query().is_none()
-                && endpoint.fragment().is_none(),
-            "OCTOPUS_OLLAMA_URL must be an HTTPS origin or a loopback HTTP origin",
-        );
-        endpoint.set_path("/api/chat");
+struct ToolCall {
+    id: Option<String>,
+    command: String,
+}
+
+struct Reply {
+    content: Option<String>,
+    assistant: Value,
+    calls: Vec<ToolCall>,
+}
+
+impl Providers {
+    pub fn from_env() -> Result<Self> {
+        let mut backends = Vec::new();
+        if let Ok(origin) = std::env::var("OCTOPUS_OLLAMA_URL") {
+            backends.push(Backend::new(
+                ProviderKind::Ollama,
+                ollama_endpoint(&origin)?,
+                None,
+            )?);
+        }
+        if let Ok(key) = std::env::var("OCTOPUS_OPENROUTER_API_KEY") {
+            backends.push(Backend::new(
+                ProviderKind::OpenRouter,
+                Url::parse(OPENROUTER_ENDPOINT)?,
+                Some(&key),
+            )?);
+        }
+        let default = match std::env::var("OCTOPUS_PROVIDER") {
+            Ok(value) => {
+                let kind: ProviderKind = value.parse().map_err(|_| {
+                    anyhow::anyhow!("OCTOPUS_PROVIDER must be ollama or openrouter")
+                })?;
+                ensure!(
+                    backends.iter().any(|backend| backend.kind == kind),
+                    "Configure {} before selecting it as OCTOPUS_PROVIDER",
+                    kind.label(),
+                );
+                kind
+            }
+            Err(std::env::VarError::NotPresent) => backends
+                .first()
+                .map_or(ProviderKind::Ollama, |backend| backend.kind),
+            Err(error) => return Err(error).context("Invalid OCTOPUS_PROVIDER"),
+        };
+        Ok(Self { backends, default })
+    }
+
+    pub fn available(&self) -> Vec<ProviderKind> {
+        self.backends.iter().map(|backend| backend.kind).collect()
+    }
+
+    pub fn has(&self, kind: ProviderKind) -> bool {
+        self.backend(kind).is_some()
+    }
+
+    fn backend(&self, kind: ProviderKind) -> Option<&Backend> {
+        self.backends.iter().find(|backend| backend.kind == kind)
+    }
+}
+
+fn ollama_endpoint(origin: &str) -> Result<Url> {
+    let mut endpoint = Url::parse(origin).context("Invalid OCTOPUS_OLLAMA_URL")?;
+    let localhost = matches!(
+        endpoint.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    );
+    ensure!(
+        (endpoint.scheme() == "https" || (endpoint.scheme() == "http" && localhost))
+            && endpoint.host().is_some()
+            && endpoint.username().is_empty()
+            && endpoint.password().is_none()
+            && endpoint.path() == "/"
+            && endpoint.query().is_none()
+            && endpoint.fragment().is_none(),
+        "OCTOPUS_OLLAMA_URL must be an HTTPS origin or a loopback HTTP origin",
+    );
+    endpoint.set_path("/api/chat");
+    Ok(endpoint)
+}
+
+impl Backend {
+    fn new(kind: ProviderKind, endpoint: Url, key: Option<&str>) -> Result<Self> {
+        let authorization = key
+            .map(|key| {
+                let key = key.trim();
+                ensure!(!key.is_empty(), "OCTOPUS_OPENROUTER_API_KEY is empty");
+                let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
+                    .context("Invalid OCTOPUS_OPENROUTER_API_KEY")?;
+                value.set_sensitive(true);
+                Ok::<_, anyhow::Error>(value)
+            })
+            .transpose()?;
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(120))
             .build()?;
-        Ok(Self { endpoint, client })
+        Ok(Self {
+            kind,
+            endpoint,
+            client,
+            authorization,
+        })
     }
 
     async fn reply(
         &self,
         model: &str,
-        messages: &[ModelMessage],
-        commands: bool,
-    ) -> Result<ModelMessage> {
+        messages: &[Value],
+        tool_budget: Option<usize>,
+    ) -> Result<Reply> {
+        let label = self.kind.label();
         let mut payload = json!({
             "model": model,
             "messages": messages,
             "stream": false,
-            "options": {"num_predict": 2048},
         });
-        if commands {
+        match self.kind {
+            ProviderKind::Ollama => payload["options"] = json!({"num_predict": 2048}),
+            ProviderKind::OpenRouter => payload["max_completion_tokens"] = json!(2048),
+        }
+        if let Some(remaining) = tool_budget {
             payload["tools"] = json!([{
                 "type": "function",
                 "function": {
@@ -99,51 +185,132 @@ impl Ollama {
                     }
                 }
             }]);
+            if self.kind == ProviderKind::OpenRouter {
+                payload["provider"] = json!({"require_parameters": true});
+                if remaining == 0 {
+                    payload["tool_choice"] = json!("none");
+                }
+            }
         }
-        let mut response = self
-            .client
-            .post(self.endpoint.clone())
-            .json(&payload)
+        let mut request = self.client.post(self.endpoint.clone()).json(&payload);
+        if let Some(authorization) = &self.authorization {
+            request = request.header(AUTHORIZATION, authorization.clone());
+        }
+        let mut response = request
             .send()
             .await
-            .context("Could not reach Ollama")?;
+            .with_context(|| format!("Could not reach {label}"))?;
         ensure!(
             response.status().is_success(),
-            "Ollama returned HTTP {}",
-            response.status()
+            "{label} returned HTTP {}",
+            response.status(),
         );
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .context("Could not read Ollama response")?
+            .with_context(|| format!("Could not read {label} response"))?
         {
             ensure!(
                 bytes.len() + chunk.len() <= MAX_REPLY_BYTES,
-                "Ollama response exceeds the size limit"
+                "{label} response exceeds the size limit"
             );
             bytes.extend_from_slice(&chunk);
         }
-        let reply: Reply =
-            serde_json::from_slice(&bytes).context("Ollama returned an invalid chat response")?;
-        Ok(reply.message)
+        let reply: Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{label} returned an invalid chat response"))?;
+        self.decode(reply, tool_budget.unwrap_or(0))
     }
-}
 
-impl ModelMessage {
-    fn text(role: &str, content: impl Into<String>) -> Self {
-        Self {
-            role: role.into(),
-            content: content.into(),
-            tool_calls: Vec::new(),
-            tool_name: None,
+    fn decode(&self, reply: Value, tool_budget: usize) -> Result<Reply> {
+        let label = self.kind.label();
+        let message = match self.kind {
+            ProviderKind::Ollama => &reply["message"],
+            ProviderKind::OpenRouter => &reply["choices"][0]["message"],
+        };
+        ensure!(
+            message.is_object(),
+            "{label} did not return an assistant message"
+        );
+        let content = message["content"].as_str().map(str::to_owned);
+        let calls: Option<Vec<WireCall>> = serde_json::from_value(message["tool_calls"].clone())
+            .with_context(|| format!("{label} returned invalid tool calls"))?;
+        let calls = calls.unwrap_or_default();
+        ensure!(
+            calls.len() <= tool_budget,
+            "Agent reached its workspace command limit"
+        );
+        let mut ids = HashSet::new();
+        let mut verified = Vec::with_capacity(calls.len());
+        for call in calls {
+            ensure!(
+                call.function.name == "workspace_command",
+                "{label} selected an unknown tool"
+            );
+            let args = match self.kind {
+                ProviderKind::OpenRouter => {
+                    let id = call
+                        .id
+                        .as_deref()
+                        .filter(|id| !id.trim().is_empty())
+                        .context("OpenRouter tool call has no ID")?;
+                    ensure!(
+                        call.kind.as_deref() == Some("function") && ids.insert(id.to_owned()),
+                        "OpenRouter returned an unexpected or duplicate tool call"
+                    );
+                    let encoded = call
+                        .function
+                        .arguments
+                        .as_str()
+                        .context("OpenRouter tool arguments must be a JSON string")?;
+                    serde_json::from_str::<WorkspaceCommand>(encoded)
+                }
+                ProviderKind::Ollama => {
+                    serde_json::from_value::<WorkspaceCommand>(call.function.arguments)
+                }
+            }
+            .with_context(|| format!("{label} submitted an invalid workspace command"))?;
+            ensure!(
+                !args.command.trim().is_empty()
+                    && args.command.len() <= octopus_protocol::MESSAGE_BYTES,
+                "Workspace command exceeds its input limit",
+            );
+            verified.push(ToolCall {
+                id: call.id,
+                command: args.command,
+            });
+        }
+        let mut assistant = json!({"role": "assistant", "content": content});
+        if !verified.is_empty() {
+            assistant["tool_calls"] = message["tool_calls"].clone();
+            if self.kind == ProviderKind::OpenRouter {
+                if let Some(reasoning_details) = message.get("reasoning_details") {
+                    assistant["reasoning_details"] = reasoning_details.clone();
+                }
+            }
+        }
+        Ok(Reply {
+            content,
+            assistant,
+            calls: verified,
+        })
+    }
+
+    fn tool_result(&self, call: &ToolCall, content: String) -> Value {
+        match self.kind {
+            ProviderKind::Ollama => json!({
+                "role": "tool", "tool_name": "workspace_command", "content": content,
+            }),
+            ProviderKind::OpenRouter => json!({
+                "role": "tool", "tool_call_id": call.id, "content": content,
+            }),
         }
     }
 }
 
 pub async fn execute(
     job: &Job,
-    provider: Option<&Ollama>,
+    providers: &Providers,
     sandbox: &Sandbox,
     store: &Store,
 ) -> Result<String> {
@@ -158,60 +325,54 @@ pub async fn execute(
             .await;
     }
 
-    let provider = provider.context("Configure Ollama on the Linux host to use chat")?;
+    let label = job.provider.label();
+    let provider = providers
+        .backend(job.provider)
+        .with_context(|| format!("Configure {label} on the Linux host to use this Agent"))?;
     ensure!(
         !job.model.is_empty(),
-        "Choose an Ollama model for this Agent"
+        "Choose a {label} model for this Agent"
     );
-    let mut messages = vec![ModelMessage::text(
-        "system",
-        format!(
+
+    let mut messages = vec![json!({
+        "role": "system",
+        "content": format!(
             "You are Octopus. Work within the current project. Ask the user for missing requirements.\n{}",
-            job.instructions
+            job.instructions,
         ),
-    )];
+    })];
     messages.extend(job.history.iter().filter_map(|message| {
         let role = match message.role {
             Role::User => "user",
             Role::Assistant => "assistant",
             Role::Tool | Role::Error => return None,
         };
-        Some(ModelMessage::text(role, message.text.clone()))
+        Some(json!({"role": role, "content": message.text}))
     }));
 
     let mut remaining = MAX_TOOL_CALLS;
     loop {
         let reply = provider
-            .reply(&job.model, &messages, job.workspace_commands)
+            .reply(
+                &job.model,
+                &messages,
+                job.workspace_commands.then_some(remaining),
+            )
             .await?;
-        if reply.tool_calls.is_empty() {
-            ensure!(
-                !reply.content.trim().is_empty(),
-                "Ollama returned an empty reply"
-            );
-            return Ok(reply
+        if reply.calls.is_empty() {
+            let content = reply
                 .content
+                .filter(|text| !text.trim().is_empty())
+                .with_context(|| format!("{label} returned an empty reply"))?;
+            return Ok(content
                 .chars()
                 .take(octopus_protocol::MESSAGE_BYTES)
                 .collect());
         }
-        ensure!(
-            job.workspace_commands && reply.tool_calls.len() <= remaining,
-            "Agent reached its workspace command limit"
-        );
-        remaining -= reply.tool_calls.len();
-        let mut results = Vec::new();
-        for call in &reply.tool_calls {
-            if call.function.name != "workspace_command" {
-                bail!("Ollama selected an unknown tool");
-            }
-            let shell = call.function.arguments["command"]
-                .as_str()
-                .context("Ollama submitted an invalid workspace command")?;
-            ensure!(
-                !shell.trim().is_empty() && shell.len() <= octopus_protocol::MESSAGE_BYTES,
-                "Workspace command exceeds its input limit"
-            );
+        remaining -= reply.calls.len();
+        messages.push(reply.assistant);
+        for call in reply.calls {
+            let shell = &call.command;
             let output = match sandbox
                 .run(store, &job.task.id, &job.task.project_id, shell)
                 .await
@@ -220,11 +381,92 @@ pub async fn execute(
                 Err(error) => error.to_string(),
             };
             store.add_tool_output(&job.task.id, &format!("$ {shell}\n{output}"))?;
-            let mut result = ModelMessage::text("tool", output);
-            result.tool_name = Some(call.function.name.clone());
-            results.push(result);
+            messages.push(provider.tool_result(&call, output));
         }
-        messages.push(reply);
-        messages.extend(results);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Json, Router, http::HeaderMap, routing::post};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn openrouter_chat_and_tool_round_trip() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Url::parse(&format!(
+            "http://{}/api/v1/chat/completions",
+            listener.local_addr().unwrap(),
+        ))
+        .unwrap();
+        let router = Router::new().route(
+            "/api/v1/chat/completions",
+            post(|headers: HeaderMap, Json(payload): Json<Value>| async move {
+                assert_eq!(headers[AUTHORIZATION], "Bearer fixture-key");
+                assert_eq!(payload["model"], "fixture/model");
+                assert_eq!(payload["max_completion_tokens"], 2048);
+                assert_eq!(payload["stream"], false);
+                let messages = payload["messages"].as_array().unwrap();
+                let last = messages.last().unwrap();
+                let response = if last["content"] == "hello" {
+                    assert!(payload.get("tools").is_none());
+                    json!({"role": "assistant", "content": "hello from the fixture"})
+                } else if last["role"] == "tool" {
+                    assert_eq!(last["tool_call_id"], "call_1");
+                    assert_eq!(last["content"], "sandbox result");
+                    assert!(last.get("tool_name").is_none());
+                    let assistant = &messages[messages.len() - 2];
+                    assert!(assistant["content"].is_null());
+                    assert_eq!(assistant["tool_calls"][0]["function"]["arguments"], r#"{"command":"pwd"}"#);
+                    assert_eq!(assistant["reasoning_details"][0]["data"], "preserve-exactly");
+                    assert_eq!(payload["tool_choice"], "none");
+                    json!({"role": "assistant", "content": "tool result received", "tool_calls": null})
+                } else {
+                    assert_eq!(payload["tools"][0]["function"]["name"], "workspace_command");
+                    assert_eq!(payload["provider"]["require_parameters"], true);
+                    json!({
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "workspace_command", "arguments": r#"{"command":"pwd"}"#}
+                        }],
+                        "reasoning_details": [{"type": "reasoning.encrypted", "data": "preserve-exactly"}]
+                    })
+                };
+                Json(json!({"choices": [{"message": response}]}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let provider =
+            Backend::new(ProviderKind::OpenRouter, endpoint, Some("fixture-key")).unwrap();
+        let reply = provider
+            .reply(
+                "fixture/model",
+                &[json!({"role": "user", "content": "hello"})],
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.content.as_deref(), Some("hello from the fixture"));
+        assert!(reply.calls.is_empty());
+
+        let mut messages = vec![json!({"role": "user", "content": "workspace"})];
+        let reply = provider
+            .reply("fixture/model", &messages, Some(1))
+            .await
+            .unwrap();
+        assert_eq!(reply.calls.len(), 1);
+        assert_eq!(reply.calls[0].command, "pwd");
+        messages.push(reply.assistant);
+        messages.push(provider.tool_result(&reply.calls[0], "sandbox result".into()));
+        let reply = provider
+            .reply("fixture/model", &messages, Some(0))
+            .await
+            .unwrap();
+        assert_eq!(reply.content.as_deref(), Some("tool result received"));
+        server.abort();
     }
 }

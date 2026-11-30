@@ -5,6 +5,7 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -34,9 +35,19 @@ class ModelFixture(BaseHTTPRequestHandler):
 def check(binary, sandbox):
     with tempfile.TemporaryDirectory() as data, ThreadingHTTPServer(("127.0.0.1", 0), ModelFixture) as model:
         threading.Thread(target=model.serve_forever, daemon=True).start()
+        legacy_agent = str(uuid4())
+        with sqlite3.connect(Path(data) / "octopus.sqlite3") as db:
+            db.execute("""CREATE TABLE agents (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+                instructions TEXT NOT NULL, commands INTEGER NOT NULL CHECK(commands IN (0, 1))
+            )""")
+            db.execute("INSERT INTO agents VALUES (?, 'Legacy', 'fixture', '', 0)", (legacy_agent,))
+        db.close()
         token = secrets.token_hex(32)
         env = dict(os.environ, OCTOPUS_DATA=data, OCTOPUS_PORT="0", OCTOPUS_TOKEN=token,
                    OCTOPUS_MODEL="fixture", OCTOPUS_OLLAMA_URL=f"http://127.0.0.1:{model.server_port}")
+        env.pop("OCTOPUS_PROVIDER", None)
+        env.pop("OCTOPUS_OPENROUTER_API_KEY", None)
 
         def start():
             runtime = subprocess.Popen([binary, "serve"], env=env, stdout=subprocess.PIPE, text=True)
@@ -73,7 +84,10 @@ def check(binary, sandbox):
 
             request("/", auth=False, status=404)
             request("/api/v1/overview", auth=False, status=401)
-            assert request("/api/v1/overview")["provider"] == "Ollama"
+            overview = request("/api/v1/overview")
+            assert overview["provider"] == "Ollama"
+            assert overview["providers"] == ["ollama"]
+            assert next(a for a in overview["agents"] if a["id"] == legacy_agent)["provider"] == "ollama"
             project = request("/api/v1/projects", {"name": "Development"})
             agent = request("/api/v1/agents", {
                 "name": "Reviewer", "model": "fixture", "instructions": "", "workspace_commands": sandbox,
@@ -102,9 +116,24 @@ def check(binary, sandbox):
 
             runtime.terminate()
             assert runtime.wait(timeout=20) == 0
+            env.update(OCTOPUS_PROVIDER="openrouter", OCTOPUS_OPENROUTER_API_KEY="fixture-key")
             runtime, origin = start()
             assert request("/api/v1/tasks/" + task["id"])["task"]["status"] == "completed"
-            print("Verified authentication, Project and Agent creation, task admission, chat, and restart.")
+            overview = request("/api/v1/overview")
+            assert overview["provider"] == "OpenRouter"
+            assert overview["providers"] == ["ollama", "openrouter"]
+            agents = {a["id"]: a for a in overview["agents"]}
+            assert agents["octopus"]["provider"] == "openrouter"
+            assert agents[agent["id"]]["provider"] == "ollama"
+            assert agents[legacy_agent]["provider"] == "ollama"
+            router_agent = request("/api/v1/agents", {
+                "name": "Router", "model": "fixture/model", "provider": "openrouter",
+                "instructions": "", "workspace_commands": False,
+            })
+            assert router_agent["provider"] == "openrouter"
+            request(f"/api/v1/tasks/{task['id']}/messages", {"id": str(uuid4()), "text": "third"})
+            assert settled(task["id"])[-1]["text"] == "first | second | third"
+            print("Verified task lifecycle, Ollama, legacy data migration, and per-Agent provider selection.")
             if sandbox:
                 print("Verified Debian Slim execution and Project workspace isolation with rootless Podman and crun.")
         finally:

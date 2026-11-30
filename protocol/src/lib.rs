@@ -11,6 +11,8 @@ pub struct Overview {
     pub agents: Vec<Agent>,
     pub tasks: Vec<Task>,
     pub provider: Option<String>,
+    #[serde(default)]
+    pub providers: Vec<ProviderKind>,
     pub image: String,
 }
 
@@ -25,7 +27,45 @@ pub struct Agent {
     pub id: String,
     pub name: String,
     pub model: String,
+    #[serde(default)]
+    pub provider: ProviderKind,
     pub workspace_commands: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    #[default]
+    Ollama,
+    OpenRouter,
+}
+
+impl ProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::OpenRouter => "openrouter",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::OpenRouter => "OpenRouter",
+        }
+    }
+}
+
+impl std::str::FromStr for ProviderKind {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "ollama" => Ok(Self::Ollama),
+            "openrouter" => Ok(Self::OpenRouter),
+            _ => Err("Choose ollama or openrouter"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +136,8 @@ pub struct CreateProject {
 pub struct CreateAgent {
     pub name: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderKind>,
     pub instructions: String,
     pub workspace_commands: bool,
 }

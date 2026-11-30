@@ -17,6 +17,8 @@ cargo build --locked --release -p octopus
 用普通用户运行服务。默认数据目录为 `~/.local/share/octopus`。测试或部署到
 指定目录时，设置 `OCTOPUS_DATA` 并使用该用户拥有的 `0700` 目录。
 
+### Ollama
+
 ```sh
 export OCTOPUS_TOKEN="$(openssl rand -hex 32)"
 export OCTOPUS_OLLAMA_URL=http://127.0.0.1:11434
@@ -24,8 +26,24 @@ export OCTOPUS_MODEL=your-installed-ollama-model
 ./octopus serve
 ```
 
-将生成的连接令牌输入 Android 客户端。Ollama URL 和模型只用于聊天。单独运行
-容器命令时可以省略它们。API 在 `127.0.0.1:4180` 监听，可通过
+### OpenRouter
+
+在 Linux 服务端的进程环境中设置 `OCTOPUS_OPENROUTER_API_KEY`。Home 和使用
+内置 Octopus Agent 的任务读取 `OCTOPUS_PROVIDER` 与 `OCTOPUS_MODEL`。例如可以选
+`openrouter/auto`，也可以填写 OpenRouter 模型目录里的具体模型 ID。
+
+```sh
+export OCTOPUS_TOKEN="$(openssl rand -hex 32)"
+export OCTOPUS_PROVIDER=openrouter
+export OCTOPUS_MODEL=openrouter/auto
+./octopus serve
+```
+
+两种提供方可以同时配置。在 Android 的 **Agents → +** 中选择提供方并填写模型
+ID。手动创建的 Agent 保留自己的提供方。启用工作区命令时，请选择支持工具调用的模型。
+
+将生成的连接令牌输入 Android 客户端。只运行容器命令时，可以省略模型配置。
+API 在 `127.0.0.1:4180` 监听，可通过
 `OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS 反向代理，把 `/api/v1/`
 和 Authorization 请求头转发到服务端。
 
@@ -75,6 +93,7 @@ python3 tests/smoke.py target/release/octopus
 python3 tests/smoke.py target/release/octopus --sandbox
 ```
 
-普通冒烟测试用本地 Ollama 协议测试服务验证对话与持久化。加
+普通冒烟测试用本地 Ollama 协议测试服务验证对话与持久化。
+`cargo test --locked -p octopus` 用本地 HTTP 服务验证 OpenRouter 鉴权和工具调用。加
 `--sandbox` 后也会启动实际 Debian Slim 容器。CI 分别在 x86_64 和 aarch64
 的 Alpine 环境构建并测试运行时。
