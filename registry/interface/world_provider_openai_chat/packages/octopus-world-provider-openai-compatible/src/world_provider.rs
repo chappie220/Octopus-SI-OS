@@ -119,6 +119,10 @@ impl WorldProviderInterfaceDriver {
         })
     }
 
+    pub(crate) fn uses_pi(&self) -> bool {
+        self.config.executor == crate::config::Executor::Pi
+    }
+
     pub fn interface_driver_ref(&self) -> &str {
         WORLD_PROVIDER_INTERFACE_DRIVER_REF
     }
@@ -272,6 +276,7 @@ impl WorldProviderInterfaceDriver {
                     credential,
                     handoff,
                     output_root,
+                    None,
                 )
                 .await
             }
@@ -439,6 +444,7 @@ impl WorldProviderInterfaceDriver {
         credential: Option<&CredentialSelection>,
         handoff: &ProviderOutputHandoff,
         output_root: &Path,
+        control: Option<(&octopus_interface_transport::InterfaceLiftContext, &octopus_descriptors::RunId)>,
     ) -> Result<Vec<ProviderEmission>, ProviderDriverError> {
         let credential_handle_fingerprint = self
             .config
@@ -448,6 +454,7 @@ impl WorldProviderInterfaceDriver {
         })?;
         let dispatch = DispatchAdmission {
             handoff,
+            control,
             output_root,
             provider_interface: &self.interface_id,
             source_movement_seq,
@@ -463,6 +470,11 @@ impl WorldProviderInterfaceDriver {
             }
             PreparedNetworkTurn::ChatCompletion(prepared) => prepared,
         };
+        let mut pi_instructions = None;
+        if prepared.config.executor == crate::config::Executor::Pi {
+            pi_instructions = self.private_config.get("pi_instructions").and_then(Value::as_str)
+                .filter(|instructions| !instructions.trim().is_empty());
+        }
         let outcome = execute_chat_completion(
             &self.http,
             &prepared.config,
@@ -470,6 +482,7 @@ impl WorldProviderInterfaceDriver {
             &prepared.model,
             &prepared.messages,
             &prepared.tools,
+            pi_instructions,
             &dispatch,
         )
         .await?;
@@ -876,6 +889,16 @@ fn assemble_messages(
     session_snapshot: Option<&ProviderInvocationSessionSnapshot>,
     operations: &DeclaredOperations,
 ) -> Result<MessageAssembly, ProviderDriverError> {
+    let pi_history_after = if config.executor == crate::config::Executor::Pi {
+        std::env::var("OCTOPUS_PI_HISTORY_AFTER").ok().map(|value| {
+            value.parse::<u64>().map_err(|_| ProviderDriverError::failed_closed(
+                "pi_history_boundary_invalid",
+                "OCTOPUS_PI_HISTORY_AFTER must be a ledger sequence number",
+            ))
+        }).transpose()?
+    } else {
+        None
+    };
     let mut artifacts = Vec::with_capacity(input.artifact_binding_payloads.len() + 1);
     let mut session_sources = BTreeSet::new();
     let mut grounded_snapshot_used = false;
@@ -940,7 +963,15 @@ fn assemble_messages(
                 grounded_snapshot_used = true;
                 grounded.artifacts.as_slice()
             };
+            if foreign && pi_history_after.is_some() {
+                continue;
+            }
             for (index, item) in items.iter().enumerate() {
+                if pi_history_after.is_some_and(|boundary| {
+                    item.source_movement_seq.is_none_or(|sequence| sequence <= boundary)
+                }) {
+                    continue;
+                }
                 if item.label.is_empty() || item.label.trim() != item.label {
                     return Err(ProviderDriverError::protocol(
                         "session_context_label_empty",
@@ -982,7 +1013,7 @@ fn assemble_messages(
                     portable_output: false,
                 });
             }
-            if snapshot.schema_version == 3 && !foreign {
+            if (snapshot.schema_version == 3 || pi_history_after.is_some()) && !foreign {
                 continue;
             }
             if foreign {

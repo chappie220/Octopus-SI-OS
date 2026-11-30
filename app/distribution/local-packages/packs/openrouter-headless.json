@@ -2,9 +2,9 @@
   "schema": "octopus.local_application_pack",
   "schema_version": 1,
   "id": "openrouter-headless",
-  "version": "1.0.0",
-  "name": "OpenRouter Headless",
-  "description": "OpenRouter chat and web search, with Telegram available for explicitly connected tasks.",
+  "version": "2.0.0",
+  "name": "Pi / OpenRouter",
+  "description": "Pi Coding Agent with OpenRouter models, Home, tasks, and optional Telegram.",
   "components": [
     {
       "package_id": "world_provider_openrouter",
@@ -34,7 +34,7 @@
     {
       "package_id": "world_provider_codex",
       "selection": "included",
-      "reason": "Package dependency of OpenRouter."
+      "reason": "Owns the checked input intake used by Home and tasks."
     },
     {
       "package_id": "driver.browser_session",

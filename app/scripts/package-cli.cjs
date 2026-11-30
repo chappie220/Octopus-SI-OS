@@ -21,6 +21,7 @@ function packageCliRuntime({ appRoot = path.resolve(__dirname, ".."), target = n
       copyFile(clientFilesystem, path.join(stage, "native", "build", path.basename(clientFilesystem)));
     }
     const packager = createRuntimePackager({ repoRoot, appRoot, outputRoot: stage, platform: cli.platform });
+    packager.bundlePi();
     const source = path.join(repoRoot, "registry");
     const baseline = path.join(stage, "registry");
     const library = path.join(stage, "local-packages");
@@ -33,7 +34,7 @@ function packageCliRuntime({ appRoot = path.resolve(__dirname, ".."), target = n
       if (!stat.isFile() || !(stat.mode & 0o111)) throw new Error(`Missing release executable: ${file}`);
     }
     packager.copyRegistryBaseline(source, baseline, path.join(distribution, "system-baseline.json"));
-    packager.copyRegistrySurface(source, packages);
+    packager.copyRegistrySurface(source, packages, { openCodex: false });
     packager.copyLocalPackageDefinitions(path.join(distribution, "local-packages"), library);
     require("esbuild").buildSync({
       entryPoints: [path.join(appRoot, "electron/clientDoctor.cjs")],
@@ -52,14 +53,14 @@ function packageCliRuntime({ appRoot = path.resolve(__dirname, ".."), target = n
     packager.stripExecutables([...ownerExecutables, ...sharedExecutables]);
     const managed = require(path.join(source, "interface/world_provider_codex/packages/octopus-provider-codex/managed-cli/bootstrap.cjs"));
     const managedRoots = cli.components.managed_codex ? packager.bundleManagedCodex([baseline, packages]) : [];
-    const providerSigning = packager.captureProviderSigningInputs([baseline, packages]);
+    const providerSigning = packager.captureProviderSigningInputs([baseline, packages], { openCodex: false });
     if (cli.components.code_signing) {
       const managedSigning = managed.captureSigning(managedRoots);
       packager.signClientResources(stage);
       managed.sealSigning(managedSigning);
       packager.sealProviderSigningInputs(providerSigning);
     }
-    packager.validateBundledLayout([baseline, packages], installationBinaries, ownerExecutables);
+    packager.validateBundledLayout([baseline, packages], installationBinaries, ownerExecutables, { openCodex: false });
     const receipt = {
       schema: "octopus.cli_runtime_distribution", schema_version: 1,
       package_version: JSON.parse(fs.readFileSync(path.join(appRoot, "package.json"), "utf8")).version,

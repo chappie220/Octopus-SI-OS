@@ -290,7 +290,9 @@ function operatorOsProjection(store) {
       const environments = arrayValue(scope.environments);
       const scopeEeIds = new Set(environments.map((environment) => stringValue(environment.ee_id)).filter(Boolean));
       const runRecords = arrayValue(projection.runRecords).filter((record) => scopeEeIds.has(stringValue(record.ee_id)));
-      const taskProfilesByRun = new Map(arrayValue(scope.client_runs).map((run) => [
+      const clientRuns = arrayValue(scope.client_runs);
+      const homeProvider = stringValue(clientRuns.find((run) => run.surface_role === "home")?.provider_choice_interface);
+      const taskProfilesByRun = new Map(clientRuns.map((run) => [
         stringValue(run?.run_id),
         objectOrEmpty(run?.authoring_profile),
       ]).filter(([runId]) => runId));
@@ -462,16 +464,21 @@ function operatorOsProjection(store) {
         );
         const availableProjects = projectStates.filter((state) => state.policy_allowed);
         const defaultProjects = projectStates.filter((state) => state.selected_by_default);
+        const runRemovalReason = manifest.category === "provider"
+          ? "Existing runs reference this provider. Review their provider bindings before removing it."
+          : partiallyConnectedRunIds.length
+            ? `Repair this application's incomplete connection in ${partiallyConnectedRunIds.length} task${partiallyConnectedRunIds.length === 1 ? "" : "s"} before removing it.`
+            : `Disconnect this application from ${connectedRunIds.length} task${connectedRunIds.length === 1 ? "" : "s"} before removing it.`;
         const removalBlockReason = !installed
           ? "Application is not installed."
           : managed
             ? "This application is supplied by the Octopus installation and cannot be removed independently."
             : stringValue(localPackage?.receipt_state) !== "valid"
               ? "This application has no valid local install receipt and must be repaired before removal."
+            : interfaceIds.includes(homeProvider)
+              ? "Home uses this provider. This package can be removed only after Home is bound to another provider."
             : referencedRunIds.length
-              ? partiallyConnectedRunIds.length
-                ? `Repair this application's incomplete connection in ${partiallyConnectedRunIds.length} task${partiallyConnectedRunIds.length === 1 ? "" : "s"} before removing it.`
-                : `Disconnect this application from ${connectedRunIds.length} task${connectedRunIds.length === 1 ? "" : "s"} before removing it.`
+              ? runRemovalReason
               : availableProjects.length || defaultProjects.length
                 ? "Remove this application from every project before removing its package."
                 : missingInterfaceIds.length

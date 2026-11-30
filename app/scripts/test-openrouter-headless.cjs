@@ -10,6 +10,9 @@ const searchDoor = require("../../registry/interface/system_web_search/life.json
 test("the headless pack installs the reviewed dependencies and selects OpenRouter chat and search", () => {
   const validate = new Ajv2020({ strict: false }).compile(require("../schemas/local_application_pack.schema.json"));
   assert.equal(validate(pack), true, JSON.stringify(validate.errors));
+  const validatePackage = new Ajv2020({ strict: false }).compile(require("../schemas/local_package_manifest.schema.json"));
+  const providerPackage = require("../distribution/local-packages/packages/world_provider_openrouter.json");
+  assert.equal(validatePackage(providerPackage), true, JSON.stringify(validatePackage.errors));
   const providerId = pack.workspace_setup.home.provider_interface_id;
   const model = pack.workspace_setup.home.default_model;
   assert.equal(provider.id, providerId);
@@ -17,7 +20,8 @@ test("the headless pack installs the reviewed dependencies and selects OpenRoute
   assert.ok(provider.interface_policy.variables.models.default.includes(model));
   const config = provider.interface_driver_config.private_config;
   assert.ok(config.model_catalog.some((entry) => entry.model === model && entry.supports_tools && entry.show_in_picker));
-  assert.ok(config.opencodex.model_catalog.models.some((entry) => entry.slug === model && entry.supported_in_api));
+  assert.equal(config.openai_compatible.executor, "pi");
+  assert.equal(config.openai_compatible.request.stream, true);
 
   const included = new Set(pack.components.map((row) => row.package_id));
   const components = pack.components.map((component) => {
@@ -43,4 +47,51 @@ test("the headless pack installs the reviewed dependencies and selects OpenRoute
     assert.ok(search.process.inherit_env.includes(name));
     assert.ok(searchDoor.processes[0].inherit_env.includes(name));
   }
+});
+
+test("the Pi upgrade rewires stopped OpenRouter conversations and preserves their identity", async t => {
+  const fs = require("node:fs/promises");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { migratePiHome } = require("../cli/pi-home.cjs");
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "octopus-pi-upgrade-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const registry = path.join(home, "registry", "interface");
+  const sourceRoot = path.join(registry, provider.id);
+  const copiedRoot = path.join(registry, "world_provider_openrouter_existing");
+  const authoringRoot = path.join(registry, "world_operator_chat", "client");
+  await Promise.all([sourceRoot, copiedRoot, authoringRoot].map(root => fs.mkdir(root, { recursive: true })));
+  await fs.writeFile(path.join(sourceRoot, "interface.json"), JSON.stringify(provider));
+  const piLife = structuredClone(require("../../registry/interface/world_provider_openrouter/life.json"));
+  piLife.processes[0].bin = "owner://packages/bin/octopus-world-provider-openai-compatible-life";
+  await fs.writeFile(path.join(sourceRoot, "life.json"), JSON.stringify(piLife));
+  await fs.writeFile(path.join(copiedRoot, "life.json"), JSON.stringify({ processes: [{
+    bin: "interface://world_provider_codex/packages/octopus-provider-codex/life-bin/octopus-provider-opencodex-life",
+  }] }));
+  const copyFile = path.join(copiedRoot, "interface.json");
+  await fs.writeFile(copyFile, JSON.stringify({
+    id: "world_provider_openrouter_existing",
+    copy_of: provider.id,
+    interface_driver_ref: "codex_app_server",
+    interface_driver_config: { private_config: { model: "selected/model", reasoning_effort: "high", opencodex: {} } },
+  }));
+  await fs.writeFile(path.join(authoringRoot, "publication.cjs"), `
+    exports.commitClientWrites = async writes => {
+      for (const write of writes) await require("node:fs/promises").writeFile(write.filePath, write.content);
+    };
+  `);
+
+  const environment = { home, installationRoot: home, piHistoryAfter: "27", status: async () => ({ runtimeReady: false }) };
+  assert.equal((await migratePiHome(environment)).migrated, 1);
+  const migrated = JSON.parse(await fs.readFile(copyFile, "utf8"));
+  assert.equal(migrated.id, "world_provider_openrouter_existing");
+  assert.equal(migrated.copy_of, provider.id);
+  assert.equal(migrated.interface_driver_ref, "openai_compatible");
+  assert.equal(migrated.interface_driver_config.private_config.model, "selected/model");
+  assert.equal(migrated.interface_driver_config.private_config.reasoning_effort, "high");
+  assert.equal(migrated.interface_driver_config.private_config.openai_compatible.executor, "pi");
+  assert.equal(migrated.interface_driver_config.private_config.opencodex, undefined);
+  const life = JSON.parse(await fs.readFile(path.join(copiedRoot, "life.json"), "utf8"));
+  assert.equal(life.processes[0].bin, "interface://world_provider_openrouter/packages/bin/octopus-world-provider-openai-compatible-life");
+  assert.equal((await migratePiHome(environment)).migrated, 0);
 });

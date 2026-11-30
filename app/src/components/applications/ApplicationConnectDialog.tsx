@@ -131,7 +131,7 @@ function ConnectDialogContent({
   const operationRef = useRef<{ operationId: string; interfaceId: string } | null>(null);
   const attemptRef = useRef(0);
   const mountedRef = useRef(true);
-  const connectAvailable = canConnectApplications();
+  const connectAvailable = canConnectApplications(summary.moduleInterfaces);
   const name = application.name;
   const fields = summary.fields;
   const blurbs: Blurb[] = application.connection?.disclosure.length

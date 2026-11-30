@@ -170,6 +170,8 @@ test("page loaders show only the centered logo until the catalog settles", async
     const Component = loader({
       "../projectionClient": { canConnectApplications: () => false, hasProjectionBridge: () => true, onApplicationLifecycleProgress: () => noop, formatProjectionError: String, readProjection: key => new Promise((resolve, reject) => pending.set(key, { resolve, reject })) },
       "../projectionLive": { useProjectionStructureGeneration: () => 0 },
+      "../webClient": { isAgentWebClient: () => false },
+      "../../webClient": { isAgentWebClient: () => false },
       "../extensions/useClientExtensions": { useClientExtensions: () => ({ extensions: [], actionStatuses: [] }) },
       "../extensions/incidents": { subscribeClientExtensionIncidents: () => noop, clientExtensionIncidentSnapshot: () => incidents },
       "../toasts": { useAppErrorToast: noop },

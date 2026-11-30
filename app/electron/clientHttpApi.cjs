@@ -9,6 +9,7 @@ const WEB_WORKSPACE_ACTIONS = new Set([
   "create_agent_template", "configure_agent_template", "delete_agent_template",
   "rename_task", "set_task_archived", "delete_task",
   "configure_home_model",
+  "configure_application", "configure_driver", "configure_task_application",
 ]);
 
 function createClientHttpApi({ route, environment, agentLogin, secure = false }) {
@@ -81,7 +82,7 @@ function createClientHttpApi({ route, environment, agentLogin, secure = false })
     };
     if (environment && profile === "live") {
       const { projectionStore } = require("../cli/environment.cjs");
-      store = projectionStore(environment, { onChange });
+      store = projectionStore(environment, { onChange, localPackagePublication: () => packageRoots.publication });
     } else {
       store = createClientProjectionStore(profile, {
         resolveRepoRoot: () => fsSync.existsSync(path.join(repoRoot, "registry", "interface")) ? repoRoot : "",
@@ -134,6 +135,10 @@ function createClientHttpApi({ route, environment, agentLogin, secure = false })
   };
 
   if (environment) {
+    const { isLocalPackageMutation } = require("./projection/localPackageInventory.cjs");
+    const { mutateOctopusOsWorkspace } = require("./projection/workspaceMutations.cjs");
+    const { mutateApplicationPrivateConfiguration } = require("./projection/privateConfiguration.cjs");
+
     route("/__octopus/runtime-status", (req, res) => {
       void withAccess(req, res, access, ["live"], async () => {
         if (req.method !== "GET") return sendJson(res, 405, { error: "runtime status requires GET" });
@@ -153,9 +158,37 @@ function createClientHttpApi({ route, environment, agentLogin, secure = false })
       void withAccess(req, res, access, ["live"], async () => {
         if (req.method !== "POST") return sendJson(res, 405, { error: "workspace updates require POST" });
         const request = await readJson(req);
+        if (isLocalPackageMutation(request.action)) {
+          const store = getStore("live");
+          const result = await mutateOctopusOsWorkspace(registryRoot, octopusHome, null, request, {
+            localPackageRegistryRoot: packageRoots.sourceRegistryRoot,
+            localPackageLibraryRoot: packageRoots.libraryRoot,
+            localPackagePublication: packageRoots.publication,
+            assertLocalPackageMutation: operatorChatClientLoader.assertMutationAllowed,
+          }).finally(() => store.invalidate());
+          return sendJson(res, 200, result);
+        }
         if (!WEB_WORKSPACE_ACTIONS.has(request.action)) throw new Error("This workspace action is unavailable through the Agent server.");
         const result = await getWorkspaceClient().mutate(request);
         getStore("live").invalidate();
+        sendJson(res, 200, result);
+      });
+    });
+
+    route("/__octopus/application-connection", (req, res) => {
+      void withAccess(req, res, access, ["live"], async () => {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "application connection checks require POST" });
+        sendJson(res, 200, await environment.probeApplication(await readJson(req)));
+      });
+    });
+
+    route("/__octopus/application-configuration", (req, res) => {
+      void withAccess(req, res, access, ["live"], async () => {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "application configuration requires POST" });
+        const result = await mutateApplicationPrivateConfiguration(registryRoot, octopusHome, await readJson(req), {
+          runtimeLaunchEnvironment: () => environment.runtimeLaunchEnvironment(),
+        });
+        getStore("live").invalidate(false);
         sendJson(res, 200, result);
       });
     });
@@ -270,6 +303,7 @@ function createClientHttpApi({ route, environment, agentLogin, secure = false })
             clientArtifactsRoot,
             octopusHome: () => octopusHome,
             installationRoot: () => installationRoot,
+            piHistoryAfter: () => environment?.piHistoryAfter,
             registryRoot: () => registryRoot,
             handInArtifact: deliverOperatorTurn,
             readArtifactPayload,

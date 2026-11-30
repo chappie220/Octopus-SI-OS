@@ -74,6 +74,7 @@ function createClient(environment, dependencies = {}) {
     clientArtifactsRoot: artifactsRoot,
     octopusHome: () => env.home,
     installationRoot: () => env.installationRoot,
+    piHistoryAfter: () => env.piHistoryAfter,
     registryRoot: () => registryRoot,
     handInArtifact: (input) => handInArtifact({ ...input, octopusHome: env.home }),
     readArtifactPayload: readPayload,
@@ -448,6 +449,7 @@ function createClient(environment, dependencies = {}) {
       commitClientAuthoring: (plan) => commitProjectionClientAuthoring(env.home, registryRoot, plan,
         { publication: env.packageRoots.publication, retirementBarrier }),
       withTaskAuthoringLock: chat.withOperatorRunAuthoringLock,
+      planTaskApplicationAmendment: (request) => chat.planOperatorChatTaskAmendment(submitOptions, request),
       readTaskStatus: async (id) => {
         store.invalidate(false, "runs");
         return (await read("projection.operator.chats.status", { run_ids: [id] })).chats.find((row) => row.run_id === id);

@@ -8,6 +8,7 @@ members = [
 # Managed provider executables are distribution inputs; examples build independently.
 exclude = [
     "registry/interface/world_provider_codex/packages/bin",
+    "registry/interface/world_provider_openrouter/packages/pi",
     "examples/mcp-identity-guard",
     "third_party/pagable",
 ]

@@ -34,6 +34,7 @@ import {
 import { OcDropdown } from "../../design-system/OcDropdown";
 import { appToast, useAppErrorToast } from "../../toasts";
 import { useClientPreferences, useSetClientPreferences } from "../../clientPreferences";
+import { isAgentWebClient } from "../../webClient";
 import { builtinClientExtensionInputSection } from "../../extensions/builtinInputContributions";
 import {
   CatalogInstalledRail,
@@ -643,7 +644,9 @@ function ExtensionReadOnlyNotice() {
   return (
     <div className="flex items-start gap-2 rounded-xl border border-token-border/40 bg-token-foreground/3 px-3 py-2.5 text-sm text-token-text-secondary">
       <Glyph className="mt-0.5 shrink-0" name="lock" size={14} />
-      <span>Extensions are read-only in the Test profile. Switch to Administrator to install, remove, or configure them.</span>
+      <span>{isAgentWebClient()
+        ? "Manage desktop widgets, tabs and repairs in the local Octopus app. Use Applications and Drivers to manage packages on the Agent server."
+        : "Extensions are read-only in the Test profile. Switch to Administrator to install, remove, or configure them."}</span>
     </div>
   );
 }

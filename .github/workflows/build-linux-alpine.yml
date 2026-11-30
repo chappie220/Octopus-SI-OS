@@ -73,12 +73,14 @@ jobs:
           npm --prefix app run build
 
           runtime=app/build/cli/runtime
-          provider="$runtime/local-packages/registry/interface/world_provider_codex/packages/octopus-provider-codex"
-          life="$provider/life-bin/octopus-provider-opencodex-life"
+          provider="$runtime/local-packages/registry/interface/world_provider_openrouter"
+          life="$provider/packages/bin/octopus-world-provider-openai-compatible-life"
           test -f app/dist/index.html
           test -x "$runtime/bin/octopus"
           test -x "$runtime/bin/octopus-linux-process-authority"
           test -x "$life"
+          node "$runtime/pi/turn.mjs" --doctor
+          OCTOPUS_PI_TEST_RUNNER="$PWD/$runtime/pi/turn.mjs" node --test registry/interface/world_provider_openrouter/packages/pi/turn.test.mjs
           readelf -l "$runtime/bin/octopus" | grep -q 'ld-musl-'
           readelf -l "$runtime/bin/octopus-linux-process-authority" | grep -q 'ld-musl-'
           readelf -l "$life" | grep -q 'ld-musl-'

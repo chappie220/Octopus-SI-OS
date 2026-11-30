@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { OcButton, OcMenuItem, cx } from "../../design-system/components";
 import { OcDropdown } from "../../design-system/OcDropdown";
+import { isAgentWebClient } from "../../webClient";
 import { Glyph } from "../IconGlyphs";
 import { OctopusSpinner } from "../navigation/OctopusSpinner";
 import type { ApplicationConnectMode } from "./ApplicationConnectDialog";
@@ -27,7 +28,9 @@ export function ApplicationConnectionControl({
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const unavailableTitle = connectAvailable ? undefined : "Connect applications from the Octopus desktop client.";
+  const unavailableTitle = connectAvailable ? undefined : isAgentWebClient()
+    ? "Connect the account on the Agent server with octopus application connect."
+    : "Connect applications from the Octopus desktop client.";
   if (summary.status === "none") return null;
   if (summary.status === "checking") {
     return (

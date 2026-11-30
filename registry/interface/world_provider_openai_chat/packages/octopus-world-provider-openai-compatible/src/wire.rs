@@ -1,3 +1,5 @@
+mod pi;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -9,7 +11,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::config::{
-    parse_secret_ref, AuthConfig, AuthSource, CredentialAttemptStart, ProviderConfig,
+    parse_secret_ref, AuthConfig, AuthSource, CredentialAttemptStart, Executor, ProviderConfig,
     ResponseConfig, StreamAccumulation,
 };
 use crate::dispatch::DispatchAdmission;
@@ -179,6 +181,7 @@ pub(crate) async fn execute_chat_completion(
     model: &str,
     messages: &[Value],
     tools: &[Value],
+    pi_instructions: Option<&str>,
     dispatch: &DispatchAdmission<'_>,
 ) -> Result<WireOutcome, ProviderDriverError> {
     let mut body = Value::Object(request_body.clone());
@@ -194,6 +197,9 @@ pub(crate) async fn execute_chat_completion(
             format!("provider request could not be encoded: {error}"),
         )
     })?;
+    if config.executor == Executor::Pi {
+        return pi::execute(config, &body, &request_bytes, pi_instructions, dispatch).await;
+    }
     let endpoint = endpoint_evidence(&config.endpoint);
     let mut request = client
         .post(config.endpoint.clone())

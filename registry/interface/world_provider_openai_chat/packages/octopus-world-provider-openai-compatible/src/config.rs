@@ -23,6 +23,7 @@ pub(crate) const MODELS_CATALOG_LABEL: &str = "provider.models.catalog";
 
 #[derive(Clone)]
 pub(crate) struct ProviderConfig {
+    pub executor: Executor,
     pub endpoint: Url,
     pub models_endpoint: Option<Url>,
     pub headers: HeaderMap,
@@ -88,6 +89,8 @@ pub(crate) enum AuthSource {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FamilyConfig {
+    #[serde(default)]
+    pub executor: Executor,
     pub request: RequestConfig,
     pub response: ResponseConfig,
     #[serde(default)]
@@ -97,6 +100,14 @@ pub(crate) struct FamilyConfig {
     pub model_profiles: BTreeMap<String, ProviderModelProfile>,
     #[serde(default)]
     pub header_env: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Executor {
+    #[default]
+    Http,
+    Pi,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -349,6 +360,7 @@ impl ProviderConfig {
             return Err("provider request_timeout_ms must be positive".to_string());
         }
         Ok(Self {
+            executor: family.executor,
             endpoint,
             models_endpoint,
             headers,

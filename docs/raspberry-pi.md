@@ -1,4 +1,4 @@
-# Raspberry Pi 5 with OpenRouter and Telegram
+# Raspberry Pi 5 with Pi, OpenRouter and Telegram
 
 Use 64-bit Raspberry Pi OS or Alpine Linux and run Octopus as its own
 non-root account. Confirm that `uname -m` reports `aarch64` and that Node.js
@@ -50,7 +50,7 @@ TELEGRAM_ALLOWED_USERS=<your numeric user ID>
 TELEGRAM_HOME_CHAT=<your private chat ID>
 ```
 
-If you start with a new Home, select the **OpenRouter Headless** pack. The
+If you start with a new Home, select the **Pi / OpenRouter** pack. The
 example creates a Telegram project and selects a model from the installed
 OpenRouter catalog:
 
@@ -67,77 +67,51 @@ Applications and the Web Search Driver through the normal package interface.
 If the runtime already started before you edited `.env`, use `./octopus down`
 then `./octopus up` so its interfaces inherit the new values.
 
-### Check the provider after an update
+### Upgrade an existing OpenRouter Home
 
-The ARM64 workflow records the SHA-256 of the packaged `octopus-provider-opencodex-life`
-in its job summary. OpenRouter imports this executable from the `world_provider_codex`
-package in the active Home. An existing Home retains its installed package when
-the distribution is replaced. Stop the runtime and its supervisor, if used,
-then repair the installed package from the updated checkout and distribution:
+Stop the Agent Server and runtime after active turns settle. Back up the Home
+before updating any packages. To start Pi with an empty conversation context,
+record the last sequence in the Home's ledger while the service is stopped:
 
 ```sh
-./octopus application repair world_provider_codex
+tail -n 1 "$OCTOPUS_HOME/ledger/movements.jsonl" |
+  node -e 'let data=""; process.stdin.on("data", x => data += x); process.stdin.on("end", () => console.log(JSON.parse(data).seq))'
 ```
 
-When updating System Room, repair its Driver while the runtime is stopped.
-System Room owns the door process and the `file.write` executable. Repairing an
-Application checks its installed dependencies and updates the selected Application.
+Set `OCTOPUS_PI_HISTORY_AFTER` to that sequence in the Home's `.env`, then
+repair the OpenRouter and operator chat Applications from the new bundle.
+This keeps archived transcripts available and excludes pre-upgrade conversation
+items from subsequent Pi prompts.
 
 ```sh
-./octopus driver repair system_room
+./octopus application repair world_provider_openrouter
+./octopus application repair world_operator_chat
+./octopus migrate-pi
 ```
 
-Start the runtime again after the repair succeeds. Use the same `--home`
-selection as the running service and pass `--bundle` if the distribution is
-outside the checkout's default location.
+Use the same `--home` selection as the running service. When a deployment uses
+a separately installed runtime, pass its `--bundle` path. Run
+`node app/build/cli/runtime/pi/turn.mjs --doctor` from the release to verify
+the bundled SDK can load.
 
-From the checkout, compare the packaged copy, the installed copy, and the running
-provider. Set `provider_pid` to the OpenRouter provider process ID on the Pi.
+### Load approved Pi resources
 
-```sh
-home=${OCTOPUS_HOME:-"$HOME/.octopus"}
-life=interface/world_provider_codex/packages/octopus-provider-codex/life-bin/octopus-provider-opencodex-life
-sha256sum "app/build/cli/runtime/local-packages/registry/$life" \
-  "$home/registry/$life" "/proc/$provider_pid/exe"
+Set `OCTOPUS_PI_RESOURCE_ROOT` in the Home's `.env` to an absolute,
+administrator-controlled directory. Its `resources.json` lists relative
+paths to the enabled files:
+
+```json
+{
+  "schema_version": 1,
+  "extensions": [{ "path": "extensions/workflow.mjs", "sha256": "<SHA-256 of workflow.mjs>" }],
+  "skills": ["skills/workflow/SKILL.md"],
+  "prompts": ["prompts/triage.md"]
+}
 ```
 
-When the provider is running from the updated package, all three hashes match.
-
-## Chat with the Telegram bot
-
-Create a bot in @BotFather, open its private chat, and press **Start**. For a
-bot previously used with webhooks, release that integration before starting
-this long-polling connector. Run the headless connection command and create
-an Agent with Telegram enabled:
-
-```sh
-./octopus application connect world_telegram
-./octopus agent create Telegram --project Telegram \
-  --provider world_provider_openrouter --model deepseek/deepseek-v4.1-flash-1017 --effort none \
-  --application world_telegram
-./octopus exec --project Telegram --agent Telegram \
-  'For each Telegram message, respond in its chat using telegram.send_message. Use web.search when current information is needed. Acknowledge this setup here.'
-```
-
-If you do not know your numeric user ID, leave both Telegram ID variables out
-of the `.env` file and follow the pairing link printed by the connection
-command.
-
-After the setup turn finishes, send a message to the bot. Keep one task
-connected to this bot for a single conversation. You can inspect the task
-from the CLI or WebUI. The running Octopus runtime owns Telegram polling,
-so you can close the terminal client. [Telegram Bot API](https://core.telegram.org/bots/api)
-
-When Web Search is granted, the Agent calls `web.search`. The
-`OCTOPUS_WEB_SEARCH_PROVIDER` setting selects OpenRouter by default, and
-`provider: "openrouter"` selects it for an individual call. The search tool
-uses the same OpenRouter key, invokes `openrouter:web_search` with its
-declared search model (`openai/gpt-5.2`), and returns the cited pages to the task.
-OpenRouter's `auto` engine uses native provider search when the selected
-endpoint supports it and falls back to Exa. Requests with explicit domain
-exclusions use Exa so the exclusions are honored.
-[OpenRouter Web Search](https://openrouter.ai/docs/guides/features/server-tools/web-search)
-
-For browser and desktop connections, configure the administrator and
-Turnstile variables and start `./octopus serve` using the
-[Agent server guide](agent-server.md).
+Install an extension by placing a reviewed file in this directory and adding
+its digest to the manifest. To disable it, add `"enabled": false`. To remove it,
+delete the entry before removing the file. The next turn reads the change.
+Extensions run as trusted code under the provider process authority. Pi
+loads the explicit manifest resources and the instructions set in the
+Pi / OpenRouter Application. Workspace files require existing Octopus grants.

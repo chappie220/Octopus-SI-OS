@@ -4,7 +4,7 @@ const path = require("node:path");
 const { createOctopusOsAgentTemplate, mutateOctopusOsAgentTemplate, requiredAgentName } = require("./agentTemplates.cjs");
 const { configureOctopusOsApplication, configureOctopusOsDriver } = require("./applicationConfiguration.cjs");
 const { readRegularJsonDocument } = require("./jsonFiles.cjs");
-const { mutateLocalPackageInventory, requireOctopusOsScope, workspaceProjectMutationScope } = require("./localPackageInventory.cjs");
+const { isLocalPackageMutation, mutateLocalPackageInventory, requireOctopusOsScope, workspaceProjectMutationScope } = require("./localPackageInventory.cjs");
 const { parseOctopusOsSidecar } = require("./sidecars.cjs");
 const { configureOctopusOsTaskApplication } = require("./taskApplications.cjs");
 const { setOctopusOsTaskArchived } = require("./taskArchive.cjs");
@@ -15,7 +15,8 @@ let osWorkspaceMutationTail = Promise.resolve();
 
 async function mutateOctopusOsWorkspace(registryRoot, octopusHomeRoot, scope, request, hooks = {}) {
   const action = stringValue(request?.action);
-  if (![
+  const packageMutation = isLocalPackageMutation(action);
+  if (!packageMutation && ![
     "create_project",
     "create_agent_template",
     "add_agent_preset",
@@ -26,14 +27,6 @@ async function mutateOctopusOsWorkspace(registryRoot, octopusHomeRoot, scope, re
     "delete_task",
     "rename_task",
     "set_task_archived",
-    "install_application",
-    "remove_application",
-    "install_package",
-    "remove_package",
-    "repair_package",
-    "apply_application_pack",
-    "install_driver",
-    "remove_driver",
     "configure_application",
     "configure_driver",
     "configure_task_application",
@@ -42,16 +35,7 @@ async function mutateOctopusOsWorkspace(registryRoot, octopusHomeRoot, scope, re
     throw new Error("Octopus OS workspace mutation action is invalid");
   }
   const execute = async () => {
-    if ([
-      "install_application",
-      "remove_application",
-      "install_package",
-      "remove_package",
-      "repair_package",
-      "apply_application_pack",
-      "install_driver",
-      "remove_driver",
-    ].includes(action)) {
+    if (packageMutation) {
       return mutateLocalPackageInventory(
         registryRoot,
         octopusHomeRoot,

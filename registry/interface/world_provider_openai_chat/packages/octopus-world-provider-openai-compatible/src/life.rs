@@ -93,6 +93,10 @@ async fn provider_life(ctx: InterfaceLiftContext) -> Result<(), String> {
                 reader.commit_through(&own)?;
                 continue;
             };
+            if driver.uses_pi() && matches!(manifest.label.as_str(), "operator.turn.control" | "operator.approval.response") {
+                reader.commit_through(&own)?;
+                continue;
+            }
             if authoring_result
                 .consume_if_matches(&ctx, &handoff_session, &own.movement, &envelope, &manifest.label)
                 .await?
@@ -230,16 +234,29 @@ async fn drive_with_retries(
                 return emit_turn_error(ctx, run, &turn, &handoff, attempt, error.evidence()).await;
             }
         };
-        let result = driver
-            .execute_prepared_network_turn(
-                &prepared,
-                turn.seq,
-                attempt,
-                credential.as_ref(),
-                &handoff,
-                &output_root,
-            )
-            .await;
+        let execution = driver.execute_prepared_network_turn(
+            &prepared,
+            turn.seq,
+            attempt,
+            credential.as_ref(),
+            &handoff,
+            &output_root,
+            Some((ctx, run)),
+        );
+        let result = if driver.uses_pi() {
+            tokio::select! {
+                result = execution => result,
+                result = wait_for_pi_interrupt(ctx, run, turn.seq) => {
+                    result?;
+                    Err(crate::ProviderDriverError::failed_closed(
+                        "pi_turn_cancelled", "The operator stopped the Pi turn",
+                    ))
+                }
+                _ = ctx.cancel.cancelled() => return Ok(()),
+            }
+        } else {
+            execution.await
+        };
         match result {
             Ok(outputs) => {
                 if let Err(error) =
@@ -367,6 +384,47 @@ async fn drive_with_retries(
                 return emit_turn_error(ctx, run, &turn, &handoff, attempt, error.evidence()).await;
             }
         }
+    }
+}
+
+async fn wait_for_pi_interrupt(
+    ctx: &InterfaceLiftContext,
+    run: &RunId,
+    source: u64,
+) -> Result<(), String> {
+    wait_for_pi_input(ctx, run, source, "operator.turn.control", |control| {
+        matches!(control["action"].as_str(), Some("interrupt" | "stop")).then_some(())
+    }).await
+}
+
+pub(crate) async fn wait_for_pi_input<T>(
+    ctx: &InterfaceLiftContext,
+    run: &RunId,
+    source: u64,
+    label: &str,
+    matching: impl Fn(&serde_json::Value) -> Option<T>,
+) -> Result<T, String> {
+    let mut reader = LedgerTailReader::open(ctx)?;
+    loop {
+        for own in reader.read_new_uncommitted_limit(128)? {
+            if own.movement.seq.0 <= source {
+                continue;
+            }
+            let Ok(metadata) = own.metadata() else { continue };
+            if metadata.runtime.as_ref().map(|runtime| &runtime.run) != Some(run) {
+                continue;
+            }
+            let Ok(envelope) = reader.envelope(&own) else { continue };
+            if !envelope.artifact_file.read_manifest().is_ok_and(|manifest| manifest.label == label) {
+                continue;
+            }
+            let Ok(bytes) = envelope.read_artifact_payload_bounded(4096) else { continue };
+            let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            if let Some(value) = matching(&payload) {
+                return Ok(value);
+            }
+        }
+        reader.wait_for_change(&ctx.cancel).await?;
     }
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AdmittedClientSurfaceDocument, ClientSurfaceHostSource } from "../client-surfaces/types";
 import type { OctopusClientAccessProfile } from "../electron";
+import { isAgentWebClient } from "../webClient";
 import { builtinClientExtensions } from "./catalog";
 import {
   applyClientExtensionLifecycle,
@@ -37,15 +38,16 @@ const EMPTY_SNAPSHOT: ClientExtensionStoreSnapshot = {
 };
 
 export function useClientExtensions(accessProfile: OctopusClientAccessProfile): ClientExtensionRegistryState {
+  const readInstalledExtensions = accessProfile === "live" && !isAgentWebClient();
   const [snapshot, setSnapshot] = useState<ClientExtensionStoreSnapshot>(EMPTY_SNAPSHOT);
   const snapshotRef = useRef<ClientExtensionStoreSnapshot>(EMPTY_SNAPSHOT);
-  const [hydrated, setHydrated] = useState(accessProfile !== "live");
+  const [hydrated, setHydrated] = useState(!readInstalledExtensions);
   const [loading, setLoading] = useState(true);
   const [readError, setReadError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
-    if (accessProfile !== "live") {
+    if (!readInstalledExtensions) {
       snapshotRef.current = EMPTY_SNAPSHOT;
       setSnapshot(EMPTY_SNAPSHOT);
       setReadError("");
@@ -79,12 +81,12 @@ export function useClientExtensions(accessProfile: OctopusClientAccessProfile): 
       disposed = true;
       unsubscribe();
     };
-  }, [accessProfile, refreshTick]);
+  }, [readInstalledExtensions, refreshTick]);
 
-  const effectiveSnapshot = accessProfile === "live" ? snapshot : EMPTY_SNAPSHOT;
+  const effectiveSnapshot = readInstalledExtensions ? snapshot : EMPTY_SNAPSHOT;
   const materialized = useMemo(
-    () => materializeClientExtensions(effectiveSnapshot, accessProfile, accessProfile === "live" ? readError : ""),
-    [accessProfile, effectiveSnapshot, readError],
+    () => materializeClientExtensions(effectiveSnapshot, accessProfile, readInstalledExtensions ? readError : ""),
+    [accessProfile, effectiveSnapshot, readError, readInstalledExtensions],
   );
 
   const mutate = useCallback(async (
@@ -144,9 +146,9 @@ export function useClientExtensions(accessProfile: OctopusClientAccessProfile): 
     ...materialized,
     generation: effectiveSnapshot.generation,
     root: effectiveSnapshot.root,
-    hydrated: accessProfile !== "live" || (hydrated && snapshotRef.current !== EMPTY_SNAPSHOT),
-    loading: accessProfile === "live" ? loading : false,
-    mutable: accessProfile === "live",
+    hydrated: !readInstalledExtensions || (hydrated && snapshotRef.current !== EMPTY_SNAPSHOT),
+    loading: readInstalledExtensions && loading,
+    mutable: readInstalledExtensions,
     refresh: () => setRefreshTick((current) => current + 1),
     install: async (id, operationId) => {
       const extension = requireExtensionRecord(materialized.extensions, id);

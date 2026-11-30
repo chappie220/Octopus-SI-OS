@@ -44,15 +44,14 @@ jobs:
         shell: bash
         run: |
           runtime=app/build/cli/runtime
-          provider="$runtime/local-packages/registry/interface/world_provider_codex/packages/octopus-provider-codex"
-          life="$provider/life-bin/octopus-provider-opencodex-life"
+          provider="$runtime/local-packages/registry/interface/world_provider_openrouter"
+          life="$provider/packages/bin/octopus-world-provider-openai-compatible-life"
           test -f app/dist/index.html
           test -x "$runtime/bin/octopus"
           test -x "$life"
-          cmp target/release/octopus-provider-opencodex-life "$life"
+          node "$runtime/pi/turn.mjs" --doctor
           readelf -h "$life" | grep -E 'Machine:[[:space:]]+AArch64$'
           cat "$runtime/runtime-build-receipt.json"
-          cat "$provider/build-receipt.json"
           {
             echo "### Linux ARM64 runtime (glibc)"
             echo

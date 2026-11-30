@@ -370,7 +370,11 @@ async function assertApplicationPackageUnreferenced(
   const registryFiles = await registryControlJsonFiles(registryRoot, excludedDirectories);
   for (const file of registryFiles) {
     const document = await readRegularJsonDocument(file, `registry control document ${file}`);
-    const references = exactStringReferencePaths(document.document, exactInterfaces);
+    const [kind, owner, name] = path.relative(registryRoot, file).split(path.sep);
+    const workerPolicy = kind === "interface" && name === "policy.json"
+      && document.document?.id === owner && Array.isArray(document.document?.ceiling?.interfaces);
+    const references = exactStringReferencePaths(document.document, exactInterfaces)
+      .filter((reference) => !workerPolicy || !/^\$\.ceiling\.interfaces\[\d+\]$/.test(reference));
     if (references.length) {
       throw new Error(`application '${applicationId}' is still referenced by '${file}' at ${references.slice(0, 4).join(", ")}`);
     }

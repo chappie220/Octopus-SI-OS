@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "id": "world_provider_openrouter",
-  "name": "OpenRouter",
-  "description": "Models from many vendors through one OpenRouter key.",
+  "name": "Pi / OpenRouter",
+  "description": "Pi Coding Agent with OpenRouter models and Octopus tools.",
   "category": "provider",
   "developer": "OpenRouter",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "icon": "sparkles",
   "logo": "application-logo.svg",
   "interfaces": [
@@ -19,6 +19,13 @@
         "label": "OpenRouter API key",
         "kind": "secret",
         "required": true
+      },
+      {
+        "interface": "world_provider_openrouter",
+        "pointer": "/interface_driver_config/private_config/pi_instructions",
+        "label": "Pi instructions",
+        "kind": "text",
+        "required": false
       }
     ]
   }

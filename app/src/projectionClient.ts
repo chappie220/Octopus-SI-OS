@@ -129,20 +129,19 @@ export async function mutateApplicationPrivateConfiguration(
   request: OctopusApplicationPrivateConfigurationMutation,
 ): Promise<OctopusApplicationPrivateConfigurationOutcome> {
   const host = window.octopusTransport;
-  if (!host?.mutateApplicationPrivateConfiguration) {
-    throw new Error("Application configuration is available only in the live desktop client.");
-  }
-  return host.mutateApplicationPrivateConfiguration(request);
+  if (host?.mutateApplicationPrivateConfiguration) return host.mutateApplicationPrivateConfiguration(request);
+  return postAgentRequest("/__octopus/application-configuration", request, "Application configuration");
 }
 
-export function canConnectApplications(): boolean {
-  return Boolean(window.octopusTransport?.applicationConnectionProbe);
+export function canConnectApplications(moduleInterfaces: readonly string[]): boolean {
+  return Boolean(window.octopusTransport?.applicationConnectionConnect)
+    || (isAgentWebClient() && moduleInterfaces.length === 0);
 }
 
 export async function probeApplicationConnection(applicationId: string): Promise<OctopusApplicationConnectionProbe> {
   const host = window.octopusTransport;
-  if (!host?.applicationConnectionProbe) throw new Error("Connecting applications is available only in the desktop client.");
-  return host.applicationConnectionProbe({ applicationId });
+  if (host?.applicationConnectionProbe) return host.applicationConnectionProbe({ applicationId });
+  return postAgentRequest("/__octopus/application-connection", { applicationId }, "Application connection check");
 }
 
 export async function connectApplicationInterface(request: OctopusApplicationConnectionRequest): Promise<OctopusApplicationConnectionState> {
@@ -170,8 +169,12 @@ export function onApplicationConnectionProgress(listener: (progress: OctopusAppl
 export async function mutateOctopusOsWorkspace(request: OctopusOsWorkspaceMutationRequest): Promise<OctopusOsWorkspaceMutationOutcome> {
   const host = window.octopusTransport;
   if (host?.mutateOctopusOsWorkspace) return host.mutateOctopusOsWorkspace(request);
-  if (!isAgentWebClient()) throw new Error("Workspace editing requires a live desktop client or Agent server.");
-  const response = await fetchWithTimeout("/__octopus/workspace", {
+  return postAgentRequest("/__octopus/workspace", request, "Workspace update");
+}
+
+async function postAgentRequest<T>(url: string, request: object, operation: string): Promise<T> {
+  if (!isAgentWebClient()) throw new Error(`${operation} requires a live desktop client or Agent server.`);
+  const response = await fetchWithTimeout(url, {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",
@@ -180,8 +183,8 @@ export async function mutateOctopusOsWorkspace(request: OctopusOsWorkspaceMutati
   }, 90_000);
   if (response.status === 401) notifyClientAccessUnauthorized();
   const payload = await readJsonValueSafely(response);
-  if (!response.ok) throw new Error(extractErrorMessage(payload) ?? `Workspace update failed: HTTP ${response.status}`);
-  return payload as OctopusOsWorkspaceMutationOutcome;
+  if (!response.ok) throw new Error(extractErrorMessage(payload) ?? `${operation} failed: HTTP ${response.status}`);
+  return payload as T;
 }
 
 export async function saveSetupFile(request: { text: string; suggestedName: string }): Promise<{ saved: false } | { saved: true; name: string }> {

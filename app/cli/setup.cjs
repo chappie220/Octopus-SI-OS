@@ -388,7 +388,7 @@ async function choosePack(catalog, options) {
   const packs = catalog.packs.filter((pack) => pack.workspace_setup?.home);
   if (!packs.length) throw new Error("The terminal distribution has no Application Pack that can create Home.");
   const id = await choose(options, "pack", "Choose your applications", packs.map((pack) => ({ value: pack.id, label: pack.name,
-    description: pack.description })), options.packId, packs[0].id);
+    description: pack.description })), options.packId, packs.find((pack) => pack.id === "openrouter-headless")?.id ?? packs[0].id);
   const pack = packs.find((row) => row.id === id);
   if (!pack) throw new Error(`Application Pack '${id}' is unavailable.`);
   return pack;

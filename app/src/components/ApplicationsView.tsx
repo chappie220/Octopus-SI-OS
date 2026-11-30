@@ -37,6 +37,7 @@ import {
   readProjection,
 } from "../projectionClient";
 import { useProjectionStructureGeneration } from "../projectionLive";
+import { isAgentWebClient } from "../webClient";
 import {
   OcAnimatedActionSlot,
   OcButton,
@@ -220,7 +221,6 @@ export function ApplicationsView({
   const [configurationSaving, setConfigurationSaving] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
   const probeRequests = useRef(new Map<string, number>());
-  const connectAvailable = canConnectApplications();
   const [removeId, setRemoveId] = useState("");
   const [installReviewId, setInstallReviewId] = useState("");
   const [lifecycleOperations, setLifecycleOperations] = useState<Record<string, ApplicationLifecycleOperation>>({});
@@ -506,7 +506,7 @@ export function ApplicationsView({
       setConnectionProbes((current) => ({ ...current, [application.id]: { checking: false, interfaces: states } }));
     };
     setConnectionProbes((current) => ({ ...current, [application.id]: { checking: true, interfaces: current[application.id]?.interfaces ?? {} } }));
-    if (!connectAvailable) {
+    if (!window.octopusTransport?.applicationConnectionProbe && !isAgentWebClient()) {
       settle(Object.fromEntries(interfaces.map((interfaceId) => [interfaceId, { state: "error", message: "Connect applications from the Octopus desktop client." }])));
       return;
     }
@@ -531,9 +531,10 @@ export function ApplicationsView({
   }
 
   function connectionActions(application: ApplicationRecord): ApplicationConnectionActions {
+    const summary = summaryOf(application);
     return {
-      summary: summaryOf(application),
-      connectAvailable,
+      summary,
+      connectAvailable: canConnectApplications(summary.moduleInterfaces),
       disconnecting: disconnectingId === application.id,
       onConnect: (mode) => openConnect(application, mode),
       onDisconnect: () => void disconnectApplication(application),
@@ -1261,7 +1262,7 @@ function ApplicationPackDetail({ accessProfile, clientSetup, clientSetupError, e
             {lifecycle?.phase === "failed" ? (
               <div className="mx-[var(--detail-page-inline-inset,0px)] rounded-xl border border-token-error-foreground/25 bg-token-error-background px-4 py-3 text-sm text-token-error-foreground" role="alert">
                 <div className="font-medium">Pack installation failed</div>
-                <div className="mt-1 text-xs opacity-90">Octopus could not finish applying this pack. Retry after resolving the incomplete item.</div>
+                <div className="mt-1 whitespace-pre-wrap text-xs opacity-90">{lifecycle.error}</div>
               </div>
             ) : null}
             <DetailSection title="Setup">
@@ -1271,7 +1272,9 @@ function ApplicationPackDetail({ accessProfile, clientSetup, clientSetupError, e
                 {setupStatus && inventory.ready ? <DetailRow label="Provider setup" value={setupStatus.message} /> : null}
                 {homeProviderName ? <DetailRow label="Home" value={`During first setup, this pack connects Home through ${homeProviderName}.`} /> : null}
                 <DetailRow label="Welcome defaults" value={projectDefaults.length ? `During first setup: ${projectDefaults.join(", ")}. Applying the pack here does not change your project choices.` : "This pack does not suggest any defaults during first setup."} />
-                {recommendedExtensions.length ? <DetailRow label="Optional additions" value="Recommended client additions remain independent and can be installed from Extensions." /> : null}
+                {recommendedExtensions.length ? <DetailRow label="Optional additions" value={isAgentWebClient()
+                  ? "Manage the recommended desktop additions in the local Octopus app."
+                  : "Recommended client additions remain independent and can be installed from Extensions."} /> : null}
               </dl>
             </DetailSection>
             <DetailSection title="What’s in this pack">

@@ -428,6 +428,7 @@
     "driver.filesystem_workspace",
     "artifact.codex_context",
     "world_provider_realtime",
+    "world_provider_codex",
     "system_memory"
   ]
 }

@@ -34,6 +34,7 @@ const HELP = `Octopus — your agentic operating system, in the terminal
   octopus export <task> <file>     Save a transcript (new file only)
   octopus download <task> <attachment-id> <file>  Save an admitted attachment
   octopus setup                    Set up a new Home interactively
+  octopus migrate-pi               Upgrade existing OpenRouter conversations while stopped
   octopus up [--foreground]        Start or join the shared runtime (or run in foreground)
   octopus serve                    Start the runtime and serve the Agent WebUI
   octopus down                     Stop the running shared runtime cleanly
@@ -121,7 +122,7 @@ async function main(argv = process.argv.slice(2), io = process) {
       ...(flags.access === undefined ? {} : { access: taskAccess(flags.access) }),
     };
     const words = [...parsed.positionals];
-    const known = new Set(["chat", "resume", "exec", "send", "watch", "tasks", "history", "inspect", "projects", "models", "answer", "stop", "rename", "archive", "restore", "delete", "export", "setup", "up", "serve", "down", "restart", "status", "doctor", "application", "driver", "agent", "project", "download"]);
+    const known = new Set(["chat", "resume", "exec", "send", "watch", "tasks", "history", "inspect", "projects", "models", "answer", "stop", "rename", "archive", "restore", "delete", "export", "setup", "migrate-pi", "up", "serve", "down", "restart", "status", "doctor", "application", "driver", "agent", "project", "download"]);
     const command = known.has(words[0]) ? words.shift() : "chat";
     if (flags.foreground && command !== "up") throw new Error("--foreground is only supported with 'up'.");
     const report = (value) => {
@@ -129,6 +130,11 @@ async function main(argv = process.argv.slice(2), io = process) {
       else io.stdout.write(`${safeText(presentResult(value))}\n`);
     };
     if (flags.port !== undefined && command !== "serve") throw new Error("--port is available only for serve.");
+    if (command === "migrate-pi") {
+      if (words.length) throw new Error("migrate-pi does not accept positional arguments.");
+      report(await require("./pi-home.cjs").migratePiHome(environment));
+      return 0;
+    }
     if (command === "driver") {
       const [action, driverId] = words;
       if (action !== "repair" || !driverId || words.length !== 2) throw new Error("Use 'driver repair <id>'.");

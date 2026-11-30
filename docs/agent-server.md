@@ -144,6 +144,19 @@ You can set `OCTOPUS_AGENT_SERVER_URL` when invoking either desktop
 executable. The connected client uses the WebUI and its session.
 
 Use the connected clients for Home and Task conversations, task history and
-live updates, and Project and Agent management. Perform provider sign-in and
-initial setup on the server. Native file attachment staging, local desktop
-and browser controls, and package installation use the macOS local client.
+live updates, and Project and Agent management. The administrator can install,
+repair, and remove verified packages from **Applications** and **Drivers**.
+Package changes apply to the server's selected Home. The package manager
+checks dependencies and existing bindings before removing a provider or
+other capability.
+
+Perform interactive provider sign-in and initial setup on the server.
+Use the local desktop app for desktop Extensions, native file attachment
+staging, and local desktop and browser controls.
+
+### Pi chat
+
+Select **Pi / OpenRouter** for a new Home. The browser and connected Windows
+client share the Agent Server's Pi runtime and the same chat API. Set the key
+on the server. For existing Homes and approved Pi extensions, follow the
+[Pi deployment guide](raspberry-pi.md#upgrade-an-existing-openrouter-home).

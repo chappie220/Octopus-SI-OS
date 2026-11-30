@@ -164,21 +164,25 @@ jobs:
       - name: Public source boundary
         run: node app/scripts/check-public-source.cjs
 
-  provider-bridge:
-    runs-on: ubuntu-latest
+  pi-provider:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: registry/interface/world_provider_codex/packages/octopus-provider-codex/opencodex-bridge
+        working-directory: registry/interface/world_provider_openrouter/packages/pi
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: registry/interface/world_provider_codex/packages/octopus-provider-codex/opencodex-bridge/package-lock.json
-      - run: npm ci
-      - run: npm test
+          cache-dependency-path: registry/interface/world_provider_openrouter/packages/pi/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: node --test turn.test.mjs
 
   dependency-audit:
     runs-on: ubuntu-latest

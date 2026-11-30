@@ -1,10 +1,19 @@
-module.exports = { mutateLocalPackageInventory, reportLocalPackageProgress, requireOctopusOsScope, workspaceProjectMutationScope };
+module.exports = { isLocalPackageMutation, mutateLocalPackageInventory, reportLocalPackageProgress, requireOctopusOsScope, workspaceProjectMutationScope };
 
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { applyLocalApplicationPack, installLocalPackages, repairLocalPackages, removeLocalPackages } = require("../localPackages.cjs");
 const { assertApplicationPackageUnreferenced } = require("./applicationPackages.cjs");
 const { arrayValue, isPlainRecord, objectOrEmpty, requiredAbsolutePath, requiredApplicationOperationId, requiredDigest, requiredLocalPackageId, requiredSafeRegistryId, stringValue } = require("./values.cjs");
+
+const LOCAL_PACKAGE_MUTATIONS = new Set([
+  "install_application", "remove_application", "install_package", "remove_package",
+  "repair_package", "apply_application_pack", "install_driver", "remove_driver",
+]);
+
+function isLocalPackageMutation(action) {
+  return LOCAL_PACKAGE_MUTATIONS.has(action);
+}
 
 async function mutateLocalPackageInventory(
   registryRoot,

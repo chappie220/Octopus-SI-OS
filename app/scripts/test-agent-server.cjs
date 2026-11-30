@@ -8,6 +8,7 @@ const { PassThrough, Readable } = require("node:stream");
 const { test } = require("node:test");
 const { createAgentServer } = require("../electron/agentServer.cjs");
 const { agentServerConfiguration, resolveEnvironment } = require("../cli/environment.cjs");
+const { assertApplicationPackageUnreferenced } = require("../electron/projection/applicationPackages.cjs");
 
 test("Agent server serves the WebUI and grants access only to authenticated same-origin clients", async (t) => {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "octopus-agent-test-"));
@@ -56,7 +57,14 @@ test("Agent server serves the WebUI and grants access only to authenticated same
   const createServer = t.mock.method(http, "createServer");
   const environment = {
     home: scratch,
-    packageRoots: { stateRoot: path.join(scratch, "client", "package-state") },
+    packageRoots: {
+      sourceRegistryRoot: path.join(scratch, "source-registry"),
+      activeRegistryRoot: path.join(scratch, "registry"),
+      libraryRoot: path.join(scratch, "local-packages"),
+      stateRoot: path.join(scratch, "client", "package-state"),
+    },
+    runtimeLaunchEnvironment: () => ({}),
+    async probeApplication({ applicationId }) { return { applicationId, interfaces: [] }; },
     async status() {
       return {
         phase: "ready", ready: false, runtimeReady: true, workspaceConfigured: false,
@@ -114,6 +122,10 @@ test("Agent server serves the WebUI and grants access only to authenticated same
   assert.equal((await call("/", { headers: { host: "other.example.test" } })).status, 403);
   assert.equal((await call("/__octopus/runtime-status")).status, 401);
   assert.equal((await call("/__octopus/events")).status, 401);
+  assert.equal((await call("/__octopus/workspace", {
+    method: "POST", body: { action: "remove_application" },
+  })).status, 401);
+  assert.equal((await call("/__octopus/application-configuration", { method: "POST" })).status, 401);
   const locked = await call("/__octopus/access/status");
   assert.equal(locked.json().authenticated, false);
   assert.equal(locked.json().labAvailable, false);
@@ -161,11 +173,45 @@ test("Agent server serves the WebUI and grants access only to authenticated same
   const [initial] = await once(events.response, "data");
   assert.match(initial.toString(), /^data: {"generation":\d+}\n\n$/);
   events.response.destroy();
+  const packageRequest = { action: "install_package", packageIds: [], operationId: "install_fixture_01" };
+  const invalidPackage = await call("/__octopus/workspace", { method: "POST", cookie, body: packageRequest });
+  assert.equal(invalidPackage.status, 400);
+  assert.match(invalidPackage.json().error, /packageIds must contain unique local package ids/);
   assert.equal((await call("/__octopus/workspace", {
-    method: "POST", cookie, body: { action: "install_package" },
-  })).status, 400);
+    method: "POST", cookie, body: packageRequest, headers: { origin: "https://other.example.test" },
+  })).status, 403);
+  assert.equal((await call("/__octopus/workspace", {
+    method: "POST", cookie, body: { action: "initialize_workspace" },
+  })).json().error, "This workspace action is unavailable through the Agent server.");
+  assert.deepEqual((await call("/__octopus/application-connection", {
+    method: "POST", cookie, body: { applicationId: "world_fixture" },
+  })).json(), { applicationId: "world_fixture", interfaces: [] });
   const signedOut = await call("/__octopus/access/lock", { method: "POST", cookie, body: {} });
   assert.equal(signedOut.json().authenticated, false);
   assert.equal(signedOut.json().turnstileSiteKey, siteKey);
   assert.equal((await call("/__octopus/runtime-status", { cookie })).status, 401);
+});
+
+test("package removal preserves authored references and permits a worker ceiling to name a missing interface", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "octopus-package-reference-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const registry = path.join(home, "registry");
+  const worker = path.join(registry, "interface", "system_worker_fixture");
+  const provider = "world_fixture_provider";
+  await fs.mkdir(worker, { recursive: true });
+  const policy = { id: "system_worker_fixture", ceiling: { interfaces: [provider] } };
+  const policyPath = path.join(worker, "policy.json");
+  await fs.writeFile(policyPath, JSON.stringify(policy));
+  const check = () => assertApplicationPackageUnreferenced(registry, home, new Set(), new Set([provider]), provider);
+  await check();
+
+  const runs = path.join(home, "state", "runs");
+  await fs.mkdir(runs, { recursive: true });
+  const run = path.join(runs, "home.json");
+  await fs.writeFile(run, JSON.stringify({ checkpoints: [{ interface_binding: { interface: provider } }] }));
+  await assert.rejects(check, /home\.json.*checkpoints/);
+  await fs.unlink(run);
+
+  await fs.writeFile(policyPath, JSON.stringify({ ...policy, other_binding: provider }));
+  await assert.rejects(check, /policy\.json.*other_binding/);
 });

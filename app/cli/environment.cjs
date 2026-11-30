@@ -92,6 +92,7 @@ function resolveEnvironment(options = {}) {
     home, repoRoot, installationRoot, sourceRegistry, runtimeBinary, launchEnv, endpoint, packageRoots,
     codexHome, codexBinary, logPath: path.join(home, "client", "logs", "runtime-terminal.log"),
     launchCwd: repoInstallation ? repoRoot : userRoot,
+    piHistoryAfter: merged.OCTOPUS_PI_HISTORY_AFTER,
   };
   const childEnv = { ...merged, ...launchEnv, CODEX_HOME: codexHome };
   delete childEnv.OCTOPUS_CLIENT_ADMIN_SECRET;
@@ -131,17 +132,17 @@ function createEnvironment(options = {}) {
     async setup(request = {}) { return require("./setup.cjs").setupEnvironment(environment, request); },
     async repairApplication({ applicationId, operationId }) { return repairPackage(environment, applicationId, "application", operationId); },
     async repairDriver({ driverId, operationId }) { return repairPackage(environment, `driver.${driverId}`, "driver", operationId); },
+    runtimeLaunchEnvironment() { return privateEnvironments.get(environment).childEnv; },
+    async probeApplication(request) {
+      const host = applicationConnectionHost(environment);
+      try {
+        return await host.probe(request);
+      } finally {
+        host.dispose();
+      }
+    },
     async connectApplication(request, options = {}) {
-      const { createApplicationConnectionHost, createRegistryConnectionTargets } = require("../electron/applicationConnection.cjs");
-      const host = createApplicationConnectionHost({
-        resolveTargets: createRegistryConnectionTargets({
-          registryRoot: () => environment.packageRoots.activeRegistryRoot,
-          octopusHome: () => environment.home,
-          launchEnvironment: () => privateEnvironments.get(environment).childEnv,
-          openExternal: options.openExternal,
-        }),
-        scope: () => environment.home,
-      });
+      const host = applicationConnectionHost(environment, options.openExternal);
       const cancel = () => host.cancel({ operationId: request.operationId });
       assertNotAborted(options.signal);
       options.signal?.addEventListener("abort", cancel, { once: true });
@@ -177,6 +178,19 @@ function createEnvironment(options = {}) {
   };
   privateEnvironments.set(environment, privateEnvironments.get(resolved));
   return environment;
+}
+
+function applicationConnectionHost(environment, openExternal) {
+  const { createApplicationConnectionHost, createRegistryConnectionTargets } = require("../electron/applicationConnection.cjs");
+  return createApplicationConnectionHost({
+    resolveTargets: createRegistryConnectionTargets({
+      registryRoot: () => environment.packageRoots.activeRegistryRoot,
+      octopusHome: () => environment.home,
+      launchEnvironment: () => environment.runtimeLaunchEnvironment(),
+      openExternal,
+    }),
+    scope: () => environment.home,
+  });
 }
 
 async function status(environment, options = {}, currentProjection) {
@@ -525,13 +539,15 @@ function runtimeHost(environment) {
   });
 }
 
-function projectionStore(environment, { onChange } = {}) {
+function projectionStore(environment, { onChange, localPackagePublication } = {}) {
   return createProjectionStore({
     onChange,
     resolveRepoRoot: () => environment.repoRoot, sourceRegistry: () => environment.sourceRegistry,
     localPackageRegistry: () => environment.packageRoots.sourceRegistryRoot,
     localPackageLibrary: () => environment.packageRoots.libraryRoot,
-    octopusHome: () => environment.home, runtimeLaunchEnvironment: () => environment.launchEnv,
+    localPackagePublication,
+    octopusHome: () => environment.home,
+    runtimeLaunchEnvironment: () => environment.runtimeLaunchEnvironment?.() ?? environment.launchEnv,
     projectEePolicies: async () => {
       const { stdout } = await execute(environment.runtimeBinary, ["project-ee-policies"], {
         cwd: environment.installationRoot,

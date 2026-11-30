@@ -121,6 +121,14 @@ function ApprovalResponse({ data, clientInterface, disabled, onRespond }: {
     return <ToolPermissionResponse data={data} clientInterface={clientInterface} complete={complete} disabled={disabled}
       help={help} warning={requestKind === "application" ? stringValue(policy.warning_subtitle) : ""} onRespond={onRespond} />;
   }
+  if (requestKind === "pi_extension") {
+    return (
+      <div className="operator-request-actions">
+        <OcButton disabled={disabled} onClick={() => onRespond("accept")} size="sm" variant="primary">Allow</OcButton>
+        <OcButton disabled={disabled} onClick={() => onRespond("decline")} size="sm" variant="secondary">Decline</OcButton>
+      </div>
+    );
+  }
   if (requestKind === "permission" || stringValue(data.method) === "item/permissions/requestApproval") {
     const requested = recordValue(detail.permissions);
     return (
@@ -444,7 +452,7 @@ export function requestPresentation(kind: "approval" | "elicitation" | "user_inp
   if (kind === "approval") {
     return {
       glyph: requestKind === "exec" ? "terminal" : requestKind === "patch" ? "changes" : "lock",
-      kicker: requestKind === "exec" ? "Command approval" : requestKind === "patch" ? "File change approval" : "Permission approval",
+      kicker: requestKind === "pi_extension" ? "Pi extension" : requestKind === "exec" ? "Command approval" : requestKind === "patch" ? "File change approval" : "Permission approval",
       title: stringValue(data.title) || fallback || "Approval requested",
       detail: requestKind === "permission" ? permissionSummary(recordValue(detail.permissions)) : "",
       context,

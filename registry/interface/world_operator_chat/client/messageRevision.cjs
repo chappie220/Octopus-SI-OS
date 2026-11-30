@@ -20,6 +20,11 @@ async function readMessageRevision(options, request, label) {
       || !retained && (latest.artifact_id !== revision.id || latest.content_hash !== contentHashHex(revision.content))) {
     throw new Error("Only the most recent message can be edited. The task changed; your text has been kept.");
   }
+  const boundary = options.piHistoryAfter?.();
+  if (boundary !== undefined && /^\d+$/.test(boundary)
+    && Number.isSafeInteger(latest.movement_seq) && BigInt(latest.movement_seq) <= BigInt(boundary)) {
+    throw new Error("Messages before the Pi migration are read-only.");
+  }
   if (!retained) {
     const { chats } = await options.readProjection("projection.operator.chats.status", { run_ids: [request.runId] });
     const state = chats.find(chat => chat.run_id === request.runId);

@@ -59,6 +59,16 @@ async function submitOperatorTurn(options, request) {
     throw new Error("operator turn must carry text or an attachment");
   }
   const providerReference = safeSegment(request?.providerInterfaceId, "providerInterfaceId");
+  if (typeof options.installationRoot === "function"
+    && await fileExists(path.join(resolveInstallationRoot(options), "pi", "turn.mjs"))) {
+    const registryRoot = resolveRegistryRoot(options);
+    const selected = await readJsonDocumentIfPresent(path.join(registryRoot, "interface", providerReference, "interface.json"));
+    if (selected) await hydrateInterfaceDescriptorFromRegistry(selected.value, registryRoot);
+    if (selected?.value.interface_driver_ref !== "openai_compatible"
+      || selected.value.interface_driver_config?.private_config?.openai_compatible?.executor !== "pi") {
+      throw new Error("This text provider is paused. Select Pi / OpenRouter to start a new conversation.");
+    }
+  }
   const providerModel = requiredString(request?.providerModel, "providerModel");
   const clientSurfaceRole = operatorSurfaceRole(request?.clientSurfaceRole);
   const messageId = safeContractToken(

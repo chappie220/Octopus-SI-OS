@@ -43,6 +43,7 @@ struct RequestCoordinate {
 
 pub(crate) struct DispatchAdmission<'a> {
     pub handoff: &'a ProviderOutputHandoff,
+    pub control: Option<(&'a octopus_interface_transport::InterfaceLiftContext, &'a octopus_descriptors::RunId)>,
     pub output_root: &'a Path,
     pub provider_interface: &'a InterfaceId,
     pub source_movement_seq: u64,

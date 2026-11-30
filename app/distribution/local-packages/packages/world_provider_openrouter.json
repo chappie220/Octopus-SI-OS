@@ -2,13 +2,13 @@
   "schema": "octopus.local_package",
   "schema_version": 1,
   "id": "world_provider_openrouter",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "product_kind": "application",
   "product_id": "world_provider_openrouter",
   "release_status": "optional",
   "display": {
-    "name": "OpenRouter",
-    "description": "Models from many vendors through one OpenRouter key.",
+    "name": "Pi / OpenRouter",
+    "description": "Pi Coding Agent with OpenRouter models and Octopus tools.",
     "developer": "OpenRouter",
     "category": "provider",
     "icon": "sparkles"
@@ -49,7 +49,5 @@
       ]
     }
   ],
-  "required_packages": [
-    "world_provider_codex"
-  ]
+  "required_packages": []
 }

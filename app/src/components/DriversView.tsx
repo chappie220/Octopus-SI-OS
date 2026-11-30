@@ -19,6 +19,7 @@ import {
   readProviderInterfaces,
 } from "../projectionClient";
 import { useProjectionStructureGeneration } from "../projectionLive";
+import { isAgentWebClient } from "../webClient";
 import {
   OcAnimatedActionSlot,
   OcButton,
@@ -1333,6 +1334,7 @@ function DriverSetupDialog({
 }) {
   const projectById = new Map(projects.map((project) => [project.ee_id, project]));
   const rootSlots = driver ? driverRootSlots(driver) : [];
+  const serverPaths = isAgentWebClient();
   return (
     <SetupDialogShell ariaLabel={driver ? `Set up ${driver.name}` : "Set up driver"} busy={saving} onClose={onCancel} open={Boolean(driver)} size="xwide">
       {driver ? (
@@ -1341,7 +1343,7 @@ function DriverSetupDialog({
           <DriverVisual driver={driver} size="detail" />
           <div className="min-w-0 flex-1">
             <h2 className="heading-base text-token-foreground electron:heading-lg">Set up {driverName(driver)}</h2>
-            <p className="mt-1 text-sm leading-5 text-token-text-secondary">Choose the projects that may use this driver and provide any folders or machine settings it needs. An environment starts only when a task uses it.</p>
+            <p className="mt-1 text-sm leading-5 text-token-text-secondary">Choose the projects that may use this driver. {serverPaths && rootSlots.length ? "Enter absolute paths on the Agent server for any folders it needs. " : ""}An environment starts only when a task uses it.</p>
           </div>
           <OcIconButton disabled={saving} glyph="close" label="Close" onClick={onCancel} variant="ghost" />
         </div>
@@ -1381,14 +1383,14 @@ function DriverSetupDialog({
                               showLabel
                               value={current.hostSlots[slot] ?? ""}
                             />
-                            <OcIconButton
+                            {!serverPaths ? <OcIconButton
                               className="mb-px"
                               disabled={saving || Boolean(selectingFolder)}
                               glyph="folder"
                               label={`Choose ${titleCase(slot)} folder`}
                               onClick={() => onSelectFolder(state.ee_id, slot)}
                               variant="secondary"
-                            />
+                            /> : null}
                           </div>
                           <div className="mt-1 truncate text-xs text-token-description-foreground" title={driverSlotDefaultDetail(slot, current.hostSlots, hostRootRefs, hostManifestReady)}>{driverSlotDefaultDetail(slot, current.hostSlots, hostRootRefs, hostManifestReady)}</div>
                         </div>
