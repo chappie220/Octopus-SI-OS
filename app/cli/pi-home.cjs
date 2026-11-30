@@ -14,10 +14,6 @@ async function migratePiHome(environment) {
   if (source.id !== provider || sourceConfig?.private_config?.openai_compatible?.executor !== "pi") {
     throw new Error("Repair the Pi / OpenRouter Application from the new bundle before migrating the Home.");
   }
-  if (!/^\d+$/.test(environment.piHistoryAfter ?? "")) {
-    throw new Error("Set OCTOPUS_PI_HISTORY_AFTER in this Home's .env to the last pre-upgrade ledger sequence.");
-  }
-
   const sourceLife = JSON.parse(await fs.readFile(path.join(interfaces, provider, "life.json"), "utf8"));
   const destinationBin = sourceLife.processes?.[0]?.bin;
   if (sourceLife.processes?.length !== 1 || !destinationBin?.startsWith("owner://")) {
@@ -50,7 +46,31 @@ async function migratePiHome(environment) {
     if (life && (life.processes?.length !== 1 || ![oldBin, sourceLife.processes[0].bin].includes(currentBin))) {
       throw new Error(`OpenRouter interface '${entry.name}' has a private executable override. Review it before migrating.`);
     }
-    if (descriptor.interface_driver_ref === source.interface_driver_ref && currentBin === sourceLife.processes[0].bin) continue;
+    const alreadyPi = descriptor.interface_driver_ref === source.interface_driver_ref;
+    if (alreadyPi && currentBin === sourceLife.processes[0].bin) {
+      const process = life.processes[0];
+      const template = sourceLife.processes[0];
+      const names = ["LD_LIBRARY_PATH", "NODE_ICU_DATA"];
+      const inherit = names.filter(name => template.inherit_env.includes(name) && !process.inherit_env?.includes(name));
+      const reads = names.filter(name => template.authority.optional_read_env_paths?.includes(name)
+        && !process.authority?.optional_read_env_paths?.includes(name));
+      if (inherit.length || reads.length) {
+        process.inherit_env = [...(process.inherit_env ?? []), ...inherit];
+        process.authority ??= {};
+        process.authority.optional_read_env_paths = [...(process.authority.optional_read_env_paths ?? []), ...reads];
+        writes.push({
+          tag: `pi-life:${entry.name}`,
+          filePath: lifeFile,
+          expectedBeforeHash: createHash("sha256").update(lifeBytes).digest("hex"),
+          content: `${JSON.stringify(life, null, 2)}\n`,
+        });
+        migrated++;
+      }
+      continue;
+    }
+    if (!alreadyPi && !/^\d+$/.test(environment.piHistoryAfter ?? "")) {
+      throw new Error("Set OCTOPUS_PI_HISTORY_AFTER in this Home's .env to the last pre-upgrade ledger sequence.");
+    }
 
     if (currentBin !== sourceLife.processes[0].bin) {
       const next = structuredClone(sourceLife);

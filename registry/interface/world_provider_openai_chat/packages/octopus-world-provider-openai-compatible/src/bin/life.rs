@@ -9,7 +9,10 @@ async fn main() {
         [argument] if argument == "--doctor" => {
             octopus_world_provider_openai_compatible::validate_provider_process_descriptor()
         }
-        _ => Err("expected no arguments or --doctor".into()),
+        [argument] if argument == "--probe-pi-runner" => {
+            octopus_world_provider_openai_compatible::probe_pi_runner().await
+        }
+        _ => Err("expected no arguments, --doctor or --probe-pi-runner".into()),
     };
     if let Err(error) = result {
         eprintln!("octopus-world-provider-openai-compatible-life failed: {error}");

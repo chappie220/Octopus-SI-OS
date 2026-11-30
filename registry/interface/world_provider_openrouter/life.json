@@ -30,7 +30,9 @@
         "OCTOPUS_INSTALLATION_ROOT",
         "OCTOPUS_PI_RESOURCE_ROOT",
         "OCTOPUS_PI_HISTORY_AFTER",
-        "NODE_EXTRA_CA_CERTS"
+        "NODE_EXTRA_CA_CERTS",
+        "LD_LIBRARY_PATH",
+        "NODE_ICU_DATA"
       ],
       "authority": {
         "read_root_slots": [
@@ -65,7 +67,8 @@
         "allow_local_ipc": true,
         "optional_read_env_paths": [
           "OCTOPUS_PI_RESOURCE_ROOT",
-          "NODE_EXTRA_CA_CERTS"
+          "NODE_EXTRA_CA_CERTS",
+          "NODE_ICU_DATA"
         ]
       },
       "inherit_env_from_interface": [

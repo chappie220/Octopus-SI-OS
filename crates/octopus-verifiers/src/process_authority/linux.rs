@@ -241,6 +241,9 @@ fn project(authority: &ProcessAuthority, executable: &Path) -> Result<LinuxProce
     for path in runtime_executables(pending)? {
         policy.add_path(path, FileAccess::Execute, true)?;
     }
+    for path in &authority.library_dirs {
+        policy.add_path(path.clone(), FileAccess::Map, false)?;
+    }
     for path in ["/lib", "/lib64", "/usr/lib", "/usr/lib64"] {
         policy.add_system_path(path, FileAccess::Map)?;
     }
@@ -1256,6 +1259,7 @@ mod tests {
             writable_raw_exact: BTreeSet::new(),
             executable_exact: BTreeSet::from([executable.clone()]),
             executable_links: BTreeSet::new(),
+            library_dirs: BTreeSet::new(),
             allow_network: false,
             allow_local_ipc: false,
             allow_application_launch: false,
@@ -1308,6 +1312,33 @@ mod tests {
             "expected compact coalesced AppArmor profile text, got {} bytes",
             profile_text.len()
         );
+    }
+
+    #[test]
+    fn explicitly_configured_library_paths_are_mappable_without_write_or_exec() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("lib");
+        let second = root.path().join("usr/lib");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let executable = normalize_existing_path(PathBuf::from("/bin/sh")).unwrap();
+        let authority = ProcessAuthority::resolve(
+            [], [], [], [], [], [executable.clone()],
+            false, false, false, false, false,
+            octopus_descriptors::ProcessSandboxMode::Enforced,
+        ).unwrap()
+            .with_library_search_path(&std::env::join_paths([&first, &second]).unwrap())
+            .unwrap();
+        let policy = project(&authority, &executable).unwrap();
+        for path in [first, second].map(|path| path.canonicalize().unwrap()) {
+            let rules = policy.files.iter().filter(|rule| match &rule.selector {
+                FileSelector::Tree { path: root } => root == &path,
+                FileSelector::Exact { path: root, .. } => root == &path,
+                _ => false,
+            }).collect::<Vec<_>>();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].access, FileAccess::Map);
+        }
     }
 
     #[test]

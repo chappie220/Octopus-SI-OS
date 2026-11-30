@@ -50,7 +50,9 @@ async function fixture(t, answer, request = input, { resourceRoot, approved } = 
   child.stderr.on("data", chunk => errors.push(chunk));
   const [status] = await once(child, "close");
   assert.equal(status, 0, Buffer.concat(errors).toString());
-  return { events: Buffer.concat(output).toString().trim().split("\n").map(line => JSON.parse(line)), calls };
+  const [ready, ...events] = Buffer.concat(output).toString().trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(ready, { kind: "ready", engine: "pi" });
+  return { events, calls };
 }
 
 function chunk(res, delta, finish = null) {

@@ -3347,6 +3347,12 @@ fn spawn_process_command_life(
             std::iter::empty(),
             readable_exact,
         )?;
+        #[cfg(target_os = "linux")]
+        if command_config.inherit_env.contains("LD_LIBRARY_PATH")
+            && let Some(paths) = std::env::var_os("LD_LIBRARY_PATH")
+        {
+            resolved.authority = resolved.authority.with_library_search_path(&paths)?;
+        }
         if !writable_raw_exact.is_empty() {
             resolved.authority = resolved.authority.with_writable_raw_exact(writable_raw_exact)?;
         }

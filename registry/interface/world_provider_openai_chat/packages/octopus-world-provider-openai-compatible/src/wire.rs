@@ -1,4 +1,5 @@
 mod pi;
+pub use pi::probe_pi_runner;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

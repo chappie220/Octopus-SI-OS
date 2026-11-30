@@ -28,6 +28,8 @@ pub struct ProcessAuthority {
     writable_raw_exact: BTreeSet<PathBuf>,
     executable_exact: BTreeSet<PathBuf>,
     executable_links: BTreeSet<PathBuf>,
+    #[cfg(target_os = "linux")]
+    library_dirs: BTreeSet<PathBuf>,
     allow_network: bool,
     allow_local_ipc: bool,
     allow_application_launch: bool,
@@ -172,6 +174,8 @@ impl ProcessAuthority {
             writable_raw_exact: BTreeSet::new(),
             executable_exact,
             executable_links: BTreeSet::new(),
+            #[cfg(target_os = "linux")]
+            library_dirs: BTreeSet::new(),
             allow_network,
             allow_local_ipc,
             allow_application_launch,
@@ -204,6 +208,20 @@ impl ProcessAuthority {
             let normalized = normalize_declared_exact_path(path)?;
             self.readable_exact.insert(normalized.clone());
             self.writable_raw_exact.insert(normalized);
+        }
+        Ok(self)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn with_library_search_path(mut self, search_path: &OsStr) -> Result<Self, String> {
+        if search_path.is_empty() {
+            return Ok(self);
+        }
+        for path in std::env::split_paths(search_path) {
+            if !path.is_absolute() {
+                return Err("LD_LIBRARY_PATH entries must be absolute directories".into());
+            }
+            self.library_dirs.insert(normalize_existing_directory(&path)?);
         }
         Ok(self)
     }

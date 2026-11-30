@@ -257,9 +257,8 @@ async function turn({ request, apiKey, baseUrl, headers, instructions }, confirm
 }
 
 const { values } = parseArgs({ options: { doctor: { type: "boolean" } } });
-if (values.doctor) {
-  emit({ kind: "ready", engine: "pi" });
-} else {
+emit({ kind: "ready", engine: "pi" });
+if (!values.doctor) {
   globalThis.console = diagnosticConsole;
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const frames = lines[Symbol.asyncIterator]();

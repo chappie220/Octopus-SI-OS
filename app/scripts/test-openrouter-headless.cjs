@@ -94,4 +94,18 @@ test("the Pi upgrade rewires stopped OpenRouter conversations and preserves thei
   const life = JSON.parse(await fs.readFile(path.join(copiedRoot, "life.json"), "utf8"));
   assert.equal(life.processes[0].bin, "interface://world_provider_openrouter/packages/bin/octopus-world-provider-openai-compatible-life");
   assert.equal((await migratePiHome(environment)).migrated, 0);
+  const oldProcess = life.processes[0];
+  oldProcess.inherit_env = ["PATH", "NODE_EXTRA_CA_CERTS", "PRIVATE_FIXTURE"];
+  oldProcess.authority.optional_read_env_paths = ["NODE_EXTRA_CA_CERTS"];
+  oldProcess.authority.sandbox_mode = "disabled";
+  const lifeFile = path.join(copiedRoot, "life.json");
+  await fs.writeFile(lifeFile, JSON.stringify(life));
+  const existingPi = { ...environment, piHistoryAfter: undefined };
+  assert.equal((await migratePiHome(existingPi)).migrated, 1);
+  const refreshed = JSON.parse(await fs.readFile(lifeFile, "utf8")).processes[0];
+  assert.deepEqual(refreshed.inherit_env, ["PATH", "NODE_EXTRA_CA_CERTS", "PRIVATE_FIXTURE", "LD_LIBRARY_PATH", "NODE_ICU_DATA"]);
+  assert.deepEqual(refreshed.authority.optional_read_env_paths, ["NODE_EXTRA_CA_CERTS", "NODE_ICU_DATA"]);
+  assert.equal(refreshed.authority.sandbox_mode, "disabled");
+  assert.deepEqual(JSON.parse(await fs.readFile(copyFile, "utf8")), migrated);
+  assert.equal((await migratePiHome(existingPi)).migrated, 0);
 });

@@ -94,6 +94,22 @@ a separately installed runtime, pass its `--bundle` path. Run
 `node app/build/cli/runtime/pi/turn.mjs --doctor` from the release to verify
 the bundled SDK can load.
 
+For an existing Pi Home, stop the service, repair the Pi / OpenRouter
+Application and rerun `octopus migrate-pi` to refresh the copied provider
+life settings. Keep the existing history boundary and Home path.
+
+If the service uses a Node.js installation unpacked outside system paths,
+set `LD_LIBRARY_PATH` to its colon-separated absolute library directories
+and `NODE_ICU_DATA` to its ICU data directory in the service environment.
+Use the packaged life executable to check the same Node launch used by a
+chat turn:
+
+```sh
+runtime="$PWD/app/build/cli/runtime"
+OCTOPUS_INSTALLATION_ROOT="$runtime" \
+  "$runtime/local-packages/registry/interface/world_provider_openrouter/packages/bin/octopus-world-provider-openai-compatible-life" --probe-pi-runner
+```
+
 ### Load approved Pi resources
 
 Set `OCTOPUS_PI_RESOURCE_ROOT` in the Home's `.env` to an absolute,
