@@ -18,8 +18,8 @@ impl Session {
     pub fn connect(origin: &str, token: &str) -> Result<Self, String> {
         let origin = Url::parse(origin.trim()).map_err(|_| "Enter the Octopus server address")?;
         let encrypted = origin.scheme() == "https";
-        let adb = origin.scheme() == "http" && origin.host_str() == Some("127.0.0.1");
-        if !(encrypted || adb)
+        let loopback = origin.scheme() == "http" && origin.host_str() == Some("127.0.0.1");
+        if !(encrypted || loopback)
             || origin.host().is_none()
             || !origin.username().is_empty()
             || origin.password().is_some()
@@ -27,7 +27,7 @@ impl Session {
             || origin.query().is_some()
             || origin.fragment().is_some()
         {
-            return Err("Use an HTTPS origin or an ADB tunnel at http://127.0.0.1".into());
+            return Err("Use an HTTPS origin or a local tunnel at http://127.0.0.1".into());
         }
         if !valid_token(token) {
             return Err("Enter the 64-character connection token".into());

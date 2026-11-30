@@ -1,5 +1,5 @@
 [workspace]
-members = ["protocol", "server", "android"]
+members = ["protocol", "server", "client", "android", "windows"]
 resolver = "2"
 
 [workspace.package]

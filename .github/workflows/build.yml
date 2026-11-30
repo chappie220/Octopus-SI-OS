@@ -50,6 +50,18 @@ jobs:
       - run: podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
       - run: python3 tests/smoke.py target/release/octopus --sandbox
 
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --release -p octopus-windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: octopus-windows-x64
+          path: target/release/Octopus.exe
+          if-no-files-found: error
+
   android:
     runs-on: ubuntu-24.04
     steps:

@@ -1,8 +1,9 @@
 # Octopus
 
 Octopus 把持久化的 Home 对话、Projects、Agents 和 Tasks 放到 Linux 服务端，
-由原生 Android 客户端操作。服务端、任务队列、数据存储、模型适配和客户端状态
-都用 Rust 实现。Android 宿主通过 JNI 把 Rust 生成的界面模型渲染为系统控件。
+由原生 Android 和 Windows 客户端操作。服务端、任务队列、数据存储、模型适配和
+两端共用的客户端状态都用 Rust 实现。Windows 使用原生窗口和 Rust 绘制组件，
+Android 宿主通过 JNI 把 Rust 生成的界面模型渲染为系统控件。
 
 ## Linux
 
@@ -39,10 +40,10 @@ export OCTOPUS_MODEL=openrouter/auto
 ./octopus serve
 ```
 
-两种提供方可以同时配置。在 Android 的 **Agents → +** 中选择提供方并填写模型
+两种提供方可以同时配置。在客户端的 **Tasks → Agents → +** 中选择提供方并填写模型
 ID。手动创建的 Agent 保留自己的提供方。启用工作区命令时，请选择支持工具调用的模型。
 
-将生成的连接令牌输入 Android 客户端。只运行容器命令时，可以省略模型配置。
+将生成的连接令牌输入客户端。只运行容器命令时，可以省略模型配置。
 API 在 `127.0.0.1:4180` 监听，可通过
 `OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS 反向代理，把 `/api/v1/`
 和 Authorization 请求头转发到服务端。
@@ -64,11 +65,14 @@ PID 及 IPC 命名空间。容器默认断网、根文件系统只读，并移�
 项目工作区保存在 `$OCTOPUS_DATA/workspaces/`。沙盒在任务结束或超时后清理，
 重启时会处理仍在回收队列中的容器。
 
-在 Android 的 **Agents** 中新建 Agent 并启用 **Allow workspace commands**，
+在客户端的 **Agents** 中新建 Agent 并启用 **Allow workspace commands**，
 然后在 **Tasks** 中选择这个 Agent。**Run as a shell command** 用于明确执行
 用户输入的命令。普通聊天也可以在已授权的 Agent 中调用工作区工具。
 
 ## Android
+
+手机界面参考原桌面版的浅灰导航、项目与任务分组、圆角对话区。较宽屏幕显示
+左侧快捷导航，较窄屏幕可通过标题栏的 **Navigation** 打开菜单。
 
 APK 支持 Android 7.0 及以上的 arm64-v8a 和 x86_64。构建需要 Linux x86_64、
 JDK 21、Android SDK、NDK、`zip`，以及以下 Rust 目标。
@@ -84,6 +88,18 @@ adb install -r android/build/octopus-debug.apk
 `adb reverse tcp:4180 tcp:4180`，再连接 `http://127.0.0.1:4180`。
 构建生成本地签名的调试 APK。
 
+## Windows
+
+在 Windows 10 或 11 x64 上启动 `Octopus.exe`，填写 Linux 服务端的 HTTPS 地址和连接令牌。
+客户端需要支持 OpenGL 2.0 或更高版本的显卡驱动。
+窗口保留原桌面版的图标栏、Projects、Agents 和 Tasks 侧栏，以及独立的对话区。
+从源码构建需要 Rust 和 Visual Studio C++ Build Tools。
+
+```powershell
+cargo build --locked --release -p octopus-windows
+.\target\release\Octopus.exe
+```
+
 ## 验证
 
 ```sh
@@ -96,4 +112,4 @@ python3 tests/smoke.py target/release/octopus --sandbox
 普通冒烟测试用本地 Ollama 协议测试服务验证对话与持久化。
 `cargo test --locked -p octopus` 用本地 HTTP 服务验证 OpenRouter 鉴权和工具调用。加
 `--sandbox` 后也会启动实际 Debian Slim 容器。CI 分别在 x86_64 和 aarch64
-的 Alpine 环境构建并测试运行时。
+的 Alpine 环境构建并测试运行时，并为 Windows x64 构建 `Octopus.exe`。

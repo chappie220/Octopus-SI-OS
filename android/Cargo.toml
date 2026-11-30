@@ -9,9 +9,7 @@ license.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-octopus-protocol = { path = "../protocol" }
+octopus-client = { path = "../client" }
 jni = "0.21"
 serde.workspace = true
 serde_json.workspace = true
-uuid.workspace = true
-reqwest = { workspace = true, features = ["blocking"] }

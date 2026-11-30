@@ -49,18 +49,24 @@ impl Screen {
 
 #[derive(Serialize)]
 pub struct Frame {
-    heading: String,
-    navigation: bool,
-    action: Option<Control>,
-    body: Vec<Control>,
-    composer: Option<Vec<Control>>,
-    error: String,
-    tail: bool,
+    pub heading: String,
+    pub navigation: bool,
+    pub destination: &'static str,
+    pub welcome_mark: bool,
+    pub action: Option<Control>,
+    pub body: Vec<Control>,
+    pub composer: Option<Vec<Control>>,
+    pub error: String,
+    pub tail: bool,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Control {
+pub enum Control {
+    Section {
+        label: String,
+        action: Box<Control>,
+    },
     Note {
         text: String,
         quiet: bool,
@@ -95,9 +101,9 @@ enum Control {
 }
 
 #[derive(Serialize)]
-struct Choice {
-    key: String,
-    label: String,
+pub struct Choice {
+    pub key: String,
+    pub label: String,
 }
 
 pub fn frame(
@@ -111,6 +117,14 @@ pub fn frame(
     let mut frame = Frame {
         heading: current.title().into(),
         navigation: *current != Screen::Connect,
+        destination: match current {
+            Screen::Home => "Home",
+            Screen::Applications => "Applications",
+            Screen::Drivers => "Drivers",
+            Screen::Connect | Screen::Menu => "",
+            _ => "Tasks",
+        },
+        welcome_mark: false,
         action: None,
         body: Vec::new(),
         composer: None,
@@ -119,6 +133,7 @@ pub fn frame(
     };
     match current {
         Screen::Connect => {
+            frame.welcome_mark = true;
             frame.body.push(note("Connect to Octopus", false));
             frame
                 .body
@@ -152,6 +167,7 @@ pub fn frame(
             if let Some(value) = conversation {
                 frame.heading = value.task.title.clone();
                 if value.messages.is_empty() {
+                    frame.welcome_mark = true;
                     frame.body.push(note("How can I help?", false));
                 }
                 for message in &value.messages {
@@ -217,7 +233,6 @@ pub fn frame(
             }
         }
         Screen::Tasks(project) => {
-            frame.action = Some(button("+", "new_task", !busy));
             if let Some(workspace) = workspace {
                 if let Some(project) = project {
                     if let Some(found) = workspace
@@ -228,16 +243,36 @@ pub fn frame(
                         frame.heading = found.name.clone();
                     }
                 }
-                for task in workspace.tasks.iter().filter(|task| {
-                    task.id != "home" && project.as_ref().is_none_or(|id| *id == task.project_id)
-                }) {
+                frame.body.push(button("All tasks", "open:Tasks", !busy));
+                frame.body.push(section("Projects", "new_project", !busy));
+                for project in &workspace.projects {
+                    frame.body.push(button(
+                        &project.name,
+                        &format!("project:{}", project.id),
+                        !busy,
+                    ));
+                }
+                frame.body.push(section("Agents", "new_agent", !busy));
+                for agent in &workspace.agents {
+                    frame.body.push(button(&agent.name, "open:Agents", !busy));
+                }
+                frame.body.push(section("Tasks", "new_task", !busy));
+                let mut tasks = workspace
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        task.id != "home"
+                            && project.as_ref().is_none_or(|id| *id == task.project_id)
+                    })
+                    .peekable();
+                if tasks.peek().is_none() {
+                    frame.body.push(note("No Tasks yet", true));
+                }
+                for task in tasks {
                     frame
                         .body
                         .push(button(&task.title, &format!("task:{}", task.id), !busy));
                     frame.body.push(note(task.status.label(), true));
-                }
-                if frame.body.is_empty() {
-                    frame.body.push(note("No Tasks yet", true));
                 }
             }
         }
@@ -307,6 +342,8 @@ pub fn frame(
         }
         Screen::NewTask(project) => {
             if let Some(workspace) = workspace {
+                frame.welcome_mark = true;
+                frame.body.push(note("What should Octopus work on?", false));
                 frame.body.push(input(fields, "title", "Task name", "text"));
                 frame.body.push(choice(
                     fields,
@@ -333,17 +370,21 @@ pub fn frame(
                 frame
                     .body
                     .push(check(fields, "shell", "Run as a shell command"));
-                frame.body.push(input(
-                    fields,
-                    "text",
-                    "What should Octopus work on?",
-                    "multiline",
-                ));
+                frame
+                    .body
+                    .push(input(fields, "text", "Describe the task", "multiline"));
                 frame.body.push(button("Start Task", "save_task", !busy));
             }
         }
     }
     frame
+}
+
+fn section(label: &str, event: &str, enabled: bool) -> Control {
+    Control::Section {
+        label: label.into(),
+        action: Box::new(button("+", event, enabled)),
+    }
 }
 
 fn button(label: &str, event: &str, enabled: bool) -> Control {

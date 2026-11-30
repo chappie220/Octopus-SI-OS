@@ -1,0 +1,13 @@
+[package]
+name = "octopus-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+octopus-protocol = { path = "../protocol" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }

@@ -33,7 +33,9 @@ done
 javac --release 8 -cp "$android_jar" -d "$stage/javac" android/launcher/OctopusActivity.java
 jar cf "$stage/launcher.jar" -C "$stage/javac" .
 "$sdk_tools/d8" --min-api 24 --lib "$android_jar" --output "$stage/dex" "$stage/launcher.jar"
-"$sdk_tools/aapt2" compile --dir android/res -o "$stage/resources.zip"
+cp -R android/res "$stage/res"
+cp client/assets/octopus-glyph.png "$stage/res/drawable/octopus_glyph.png"
+"$sdk_tools/aapt2" compile --dir "$stage/res" -o "$stage/resources.zip"
 "$sdk_tools/aapt2" link --manifest android/AndroidManifest.xml -I "$android_jar" \
     -o "$stage/app.apk" "$stage/resources.zip"
 cp "$stage/dex/classes.dex" "$stage/"

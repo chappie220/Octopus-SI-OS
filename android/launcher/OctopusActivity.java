@@ -1,8 +1,10 @@
 package dev.octopus;
 
 import android.app.Activity;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.text.InputType;
@@ -12,6 +14,8 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -27,14 +31,19 @@ import org.json.JSONObject;
 public final class OctopusActivity extends Activity {
     static { System.loadLibrary("octopus_android"); }
 
-    private static final int INK = 0xff1b1c20;
-    private static final int MUTED = 0xff5e6269;
-    private static final int BACKGROUND = 0xffeeeeef;
+    private static final int INK = 0xff1b1e21;
+    private static final int MUTED = 0xff65696d;
+    private static final int BACKGROUND = 0xffededed;
+    private static final int PANEL = 0xfffdfdfd;
+    private static final int SELECTED = 0xffe7e7e9;
+    private static final int BORDER = 0xffe2e2e3;
     private final Handler handler = new Handler();
     private final Map<String, Field> fields = new LinkedHashMap<>();
     private final Map<String, EditText> editors = new LinkedHashMap<>();
     private long state;
     private boolean signedIn;
+    private boolean refreshing;
+    private String queuedAction;
 
     private interface Field { String value(); }
 
@@ -49,7 +58,10 @@ public final class OctopusActivity extends Activity {
         super.onCreate(saved);
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        int appearance = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (android.os.Build.VERSION.SDK_INT >= 26) appearance |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        else getWindow().setNavigationBarColor(INK);
+        getWindow().getDecorView().setSystemUiVisibility(appearance);
         state = open();
         display(frame(state), false);
     }
@@ -77,6 +89,11 @@ public final class OctopusActivity extends Activity {
 
     private void submit(String name) {
         if (state == 0) return;
+        boolean poll = name.equals("poll");
+        if (refreshing) {
+            if (!poll) queuedAction = name;
+            return;
+        }
         try {
             JSONObject input = new JSONObject();
             for (Map.Entry<String, Field> field : fields.entrySet()) {
@@ -89,9 +106,18 @@ public final class OctopusActivity extends Activity {
             if (screen != null) display(screen.toString(), false);
             if (change.getBoolean("fetch")) {
                 long current = state;
+                refreshing = poll;
                 new Thread(() -> {
-                    if (fetch(current)) handler.post(() -> {
-                        if (state == current) display(frame(current), name.equals("poll"));
+                    boolean changed = fetch(current);
+                    handler.post(() -> {
+                        if (state != current) return;
+                        refreshing = false;
+                        if (changed) display(frame(current), poll);
+                        if (queuedAction != null) {
+                            String action = queuedAction;
+                            queuedAction = null;
+                            submit(action);
+                        }
                     });
                 }, "Octopus connection").start();
             }
@@ -103,14 +129,16 @@ public final class OctopusActivity extends Activity {
     private void display(String json, boolean keepEditor) {
         if (json == null) return;
         String focused = null;
-        String draft = "";
         int cursor = 0;
+        Map<String, String> draft = new LinkedHashMap<>();
         if (keepEditor) {
+            for (Map.Entry<String, Field> field : fields.entrySet()) {
+                draft.put(field.getKey(), field.getValue().value());
+            }
             View focus = getCurrentFocus();
             for (Map.Entry<String, EditText> entry : editors.entrySet()) {
                 if (entry.getValue() == focus) {
                     focused = entry.getKey();
-                    draft = entry.getValue().getText().toString();
                     cursor = entry.getValue().getSelectionStart();
                     break;
                 }
@@ -118,24 +146,29 @@ public final class OctopusActivity extends Activity {
         }
         try {
             JSONObject screen = new JSONObject(json);
+            JSONArray controls = screen.getJSONArray("body");
+            JSONArray composer = screen.optJSONArray("composer");
+            restoreDraft(controls, draft);
+            if (composer != null) restoreDraft(composer, draft);
             fields.clear();
             editors.clear();
             LinearLayout root = column();
             root.setFocusableInTouchMode(true);
             root.setBackgroundColor(BACKGROUND);
-            root.setPadding(dp(10), dp(4), dp(10), dp(10));
+            root.setPadding(dp(5), 0, dp(8), dp(8));
 
             LinearLayout toolbar = new LinearLayout(this);
             toolbar.setGravity(Gravity.CENTER_VERTICAL);
             signedIn = screen.getBoolean("navigation");
             if (signedIn) {
-                Button menu = button("☰", "nav", true);
-                menu.setContentDescription("Navigation");
-                toolbar.addView(menu);
+                toolbar.addView(iconButton(android.R.drawable.ic_menu_sort_by_size,
+                        "Navigation", "nav", false), new LinearLayout.LayoutParams(dp(44), dp(44)));
             }
-            TextView heading = text(screen.getString("heading"), 21, INK);
+            TextView heading = text(screen.getString("heading"), 18, INK);
             heading.setTypeface(Typeface.DEFAULT_BOLD);
-            heading.setPadding(dp(12), dp(8), dp(12), dp(8));
+            heading.setPadding(dp(7), dp(8), dp(7), dp(8));
+            heading.setMaxLines(1);
+            heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
             toolbar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
             JSONObject action = screen.optJSONObject("action");
             if (action != null) toolbar.addView(control(action));
@@ -148,35 +181,57 @@ public final class OctopusActivity extends Activity {
                 root.addView(detail);
             }
 
+            LinearLayout workspace = new LinearLayout(this);
+            root.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
+            if (signedIn) {
+                LinearLayout rail = navigationRail(screen.getString("destination"));
+                rail.setVisibility(View.GONE);
+                workspace.addView(rail, new LinearLayout.LayoutParams(dp(48), -1));
+                root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    int visibility = right - left >= dp(380) ? View.VISIBLE : View.GONE;
+                    if (rail.getVisibility() != visibility) rail.setVisibility(visibility);
+                });
+            }
             LinearLayout panel = column();
             panel.setPadding(dp(12), dp(10), dp(12), dp(10));
-            panel.setBackground(surface(0xffffffff, 18));
-            root.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1));
+            panel.setBackground(outline(PANEL, 14));
+            workspace.addView(panel, new LinearLayout.LayoutParams(0, -1, 1));
             ScrollView scrolling = new ScrollView(this);
             scrolling.setFillViewport(true);
+            scrolling.setVerticalScrollBarEnabled(false);
             LinearLayout body = column();
-            addControls(body, screen.getJSONArray("body"));
+            boolean welcome = screen.getBoolean("welcome_mark");
+            if (welcome) {
+                if (screen.getBoolean("tail")) body.setGravity(Gravity.CENTER);
+                addMark(body);
+            }
+            addControls(body, controls, welcome);
             scrolling.addView(body);
             panel.addView(scrolling, new LinearLayout.LayoutParams(-1, 0, 1));
 
-            JSONArray composer = screen.optJSONArray("composer");
             if (composer != null) {
                 LinearLayout row = new LinearLayout(this);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setBackground(surface(0xfff2f2f4, 16));
-                row.setPadding(dp(8), dp(2), dp(4), dp(2));
-                row.addView(control(composer.getJSONObject(0)), new LinearLayout.LayoutParams(0, -2, 1));
-                View send = control(composer.getJSONObject(1));
+                row.setBackground(outline(0xffffffff, 17));
+                row.setPadding(dp(10), dp(4), dp(5), dp(4));
+                EditText input = (EditText) control(composer.getJSONObject(0));
+                input.setBackground(null);
+                input.setPadding(0, dp(9), dp(5), dp(9));
+                row.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+                Button send = (Button) control(composer.getJSONObject(1));
+                send.setTextColor(0xffffffff);
+                send.setTextSize(21);
+                send.setPadding(0, 0, 0, 0);
+                send.setBackground(touchSurface(send.isEnabled() ? INK : MUTED, 22));
                 send.setContentDescription("Send message");
-                row.addView(send);
+                row.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
                 panel.addView(row);
             }
 
             setContentView(root);
             EditText editor = editors.get(focused);
             if (editor != null) {
-                editor.setText(draft);
-                editor.setSelection(Math.max(0, Math.min(cursor, draft.length())));
+                editor.setSelection(Math.max(0, Math.min(cursor, editor.getText().length())));
                 editor.requestFocus();
             } else {
                 root.requestFocus();
@@ -187,9 +242,64 @@ public final class OctopusActivity extends Activity {
         }
     }
 
-    private void addControls(LinearLayout parent, JSONArray controls) throws JSONException {
+    private void restoreDraft(JSONArray controls, Map<String, String> draft) throws JSONException {
+        for (int i = 0; i < controls.length(); i++) {
+            JSONObject control = controls.getJSONObject(i);
+            String value = draft.get(control.optString("id"));
+            if (value == null) continue;
+            switch (control.getString("kind")) {
+                case "input": control.put("text", value); break;
+                case "choice": control.put("value", value); break;
+                case "check": control.put("checked", Boolean.parseBoolean(value)); break;
+            }
+        }
+    }
+
+    private LinearLayout navigationRail(String destination) {
+        LinearLayout rail = column();
+        rail.setPadding(0, dp(4), dp(4), 0);
+        String[] names = {"Home", "Tasks", "Applications", "Drivers"};
+        int[] icons = {android.R.drawable.ic_menu_view, android.R.drawable.ic_menu_agenda,
+                android.R.drawable.ic_menu_manage, android.R.drawable.ic_menu_preferences};
+        for (int i = 0; i < names.length; i++) {
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(dp(44), dp(44));
+            layout.bottomMargin = dp(4);
+            rail.addView(iconButton(icons[i], names[i], "open:" + names[i], destination.equals(names[i])), layout);
+        }
+        return rail;
+    }
+
+    private ImageButton iconButton(int icon, String label, String event, boolean selected) {
+        ImageButton button = new ImageButton(this);
+        button.setContentDescription(label);
+        button.setImageResource(icon);
+        button.setColorFilter(INK);
+        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        button.setPadding(dp(12), dp(12), dp(12), dp(12));
+        button.setBackground(touchSurface(selected ? SELECTED : BACKGROUND, 10));
+        button.setOnClickListener(view -> submit(event));
+        return button;
+    }
+
+    private void addMark(LinearLayout parent) {
+        ImageView image = new ImageView(this);
+        int mark = getResources().getIdentifier("octopus_glyph", "drawable", getPackageName());
+        image.setImageResource(mark);
+        image.setColorFilter(0xffc9c9ca);
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(dp(54), dp(54));
+        layout.gravity = Gravity.CENTER_HORIZONTAL;
+        layout.topMargin = dp(13);
+        parent.addView(image, layout);
+    }
+
+    private void addControls(LinearLayout parent, JSONArray controls, boolean welcome) throws JSONException {
         for (int i = 0; i < controls.length(); i++) {
             View view = control(controls.getJSONObject(i));
+            if (i == 0 && welcome && view instanceof TextView) {
+                TextView prompt = (TextView) view;
+                prompt.setGravity(Gravity.CENTER);
+                prompt.setTypeface(Typeface.DEFAULT_BOLD);
+            }
             LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
             layout.bottomMargin = dp(6);
             parent.addView(view, layout);
@@ -199,6 +309,20 @@ public final class OctopusActivity extends Activity {
     private View control(JSONObject item) throws JSONException {
         String kind = item.getString("kind");
         switch (kind) {
+            case "section": {
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(8), dp(3), 0, 0);
+                String label = item.getString("label");
+                TextView title = text(label, 13, MUTED);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+                row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+                View add = control(item.getJSONObject("action"));
+                add.setContentDescription("Add " + label.substring(0, label.length() - 1));
+                row.addView(add, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                return row;
+            }
             case "note": {
                 boolean quiet = item.getBoolean("quiet");
                 TextView note = text(item.getString("text"), quiet ? 13 : 18, quiet ? MUTED : INK);
@@ -210,6 +334,8 @@ public final class OctopusActivity extends Activity {
             case "input": {
                 EditText edit = new EditText(this);
                 edit.setTextSize(16);
+                edit.setTextColor(INK);
+                edit.setHintTextColor(MUTED);
                 edit.setHint(item.getString("hint"));
                 edit.setSaveEnabled(false);
                 int mode = InputType.TYPE_CLASS_TEXT;
@@ -291,6 +417,12 @@ public final class OctopusActivity extends Activity {
         view.setAllCaps(false);
         view.setMinHeight(dp(44));
         view.setMinimumWidth(dp(44));
+        view.setTextColor(enabled ? INK : MUTED);
+        view.setBackground(touchSurface(SELECTED, 10));
+        if (event.startsWith("project:") || event.startsWith("task:") || event.startsWith("open:")) {
+            view.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            view.setPadding(dp(13), 0, dp(13), 0);
+        }
         view.setEnabled(enabled);
         view.setOnClickListener(selected -> submit(event));
         return view;
@@ -301,6 +433,16 @@ public final class OctopusActivity extends Activity {
         background.setColor(color);
         background.setCornerRadius(dp(radius));
         return background;
+    }
+
+    private GradientDrawable outline(int color, int radius) {
+        GradientDrawable background = surface(color, radius);
+        background.setStroke(dp(1), BORDER);
+        return background;
+    }
+
+    private RippleDrawable touchSurface(int color, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x221b1e21), surface(color, radius), null);
     }
 
     private int dp(float value) {
