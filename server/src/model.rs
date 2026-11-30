@@ -17,7 +17,6 @@ use crate::{
     store::{Job, Store},
 };
 
-const MAX_TOOL_CALLS: usize = 4;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
 const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
 
@@ -239,7 +238,6 @@ impl Backend {
         model: &str,
         messages: &[Value],
         tools: Toolset,
-        remaining: usize,
         reasoning: Option<&ReasoningValue>,
     ) -> Result<Reply> {
         let mut payload = json!({
@@ -273,25 +271,18 @@ impl Backend {
             if tools.codex {
                 declarations.push(tool_definition(codex::TOOL, "Ask Codex to investigate a coding task in the current project and make requested edits to project text files and return the result.", "prompt"));
             }
-            if tools.web_search && self.kind == ProviderKind::OpenRouter && remaining > 0 {
+            if tools.web_search && self.kind == ProviderKind::OpenRouter {
                 declarations.push(json!({"type":"openrouter:web_search"}));
             }
             if !declarations.is_empty() {
                 payload["tools"] = json!(declarations);
                 if self.kind == ProviderKind::OpenRouter {
                     payload["provider"] = json!({"require_parameters": true});
-                    if remaining == 0 {
-                        payload["tool_choice"] = json!("none");
-                    }
                 }
             }
         }
         let request = self.client.post(self.endpoint.clone()).json(&payload);
-        self.decode(
-            self.request_json(request, MAX_REPLY_BYTES).await?,
-            tools,
-            remaining,
-        )
+        self.decode(self.request_json(request, MAX_REPLY_BYTES).await?, tools)
     }
 
     async fn request_json(
@@ -328,7 +319,7 @@ impl Backend {
             .with_context(|| format!("{label} returned an invalid response"))
     }
 
-    fn decode(&self, reply: Value, tools: Toolset, remaining: usize) -> Result<Reply> {
+    fn decode(&self, reply: Value, tools: Toolset) -> Result<Reply> {
         let label = self.kind.label();
         let message = match self.kind {
             ProviderKind::Ollama => &reply["message"],
@@ -342,10 +333,6 @@ impl Backend {
         let calls: Option<Vec<WireCall>> = serde_json::from_value(message["tool_calls"].clone())
             .with_context(|| format!("{label} returned invalid tool calls"))?;
         let calls = calls.unwrap_or_default();
-        ensure!(
-            calls.len() <= remaining,
-            "Agent reached its tool call limit"
-        );
         let mut ids = HashSet::new();
         let mut verified = Vec::with_capacity(calls.len());
         for call in calls {
@@ -619,16 +606,9 @@ pub async fn execute(
         codex: codex.is_some(),
         web_search: job.provider == ProviderKind::OpenRouter && options.web_search,
     };
-    let mut remaining = MAX_TOOL_CALLS;
     loop {
         let reply = provider
-            .reply(
-                &job.model,
-                &messages,
-                tools,
-                remaining,
-                options.reasoning.as_ref(),
-            )
+            .reply(&job.model, &messages, tools, options.reasoning.as_ref())
             .await?;
         if reply.calls.is_empty() {
             let content = reply
@@ -640,7 +620,6 @@ pub async fn execute(
                 .take(octopus_protocol::MESSAGE_BYTES)
                 .collect());
         }
-        remaining -= reply.calls.len();
         messages.push(reply.assistant);
         for call in reply.calls {
             let (label, result) = match &call.action {
@@ -723,7 +702,6 @@ mod tests {
                     web_search: true,
                     ..Toolset::default()
                 },
-                1,
                 capabilities.reasoning_values.first(),
             )
             .await
@@ -791,7 +769,8 @@ mod tests {
                     assert!(assistant["content"].is_null());
                     assert_eq!(assistant["tool_calls"][0]["function"]["arguments"], r#"{"command":"pwd"}"#);
                     assert_eq!(assistant["reasoning_details"][0]["data"], "preserve-exactly");
-                    assert_eq!(payload["tool_choice"], "none");
+                    assert!(payload.get("tool_choice").is_none());
+                    assert_eq!(payload["tools"][0]["function"]["name"], "workspace_command");
                     json!({"role": "assistant", "content": "tool result received", "tool_calls": null})
                 } else {
                     assert_eq!(payload["tools"][0]["function"]["name"], "workspace_command");
@@ -818,7 +797,6 @@ mod tests {
                 "fixture/model",
                 &[json!({"role": "user", "content": "hello"})],
                 Toolset::default(),
-                0,
                 None,
             )
             .await
@@ -835,7 +813,6 @@ mod tests {
                     workspace: true,
                     ..Toolset::default()
                 },
-                1,
                 None,
             )
             .await
@@ -852,7 +829,6 @@ mod tests {
                     workspace: true,
                     ..Toolset::default()
                 },
-                0,
                 None,
             )
             .await

@@ -21,6 +21,18 @@ class ModelFixture(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         trail = [m["content"] for m in request["messages"] if m["role"] == "user"]
         response = {"message": {"role": "assistant", "content": " | ".join(trail)}}
+        if trail[-1] == "exercise tool rounds":
+            results = [m for m in request["messages"] if m["role"] == "tool"]
+            assert request["tools"][0]["function"]["name"] == "workspace_command"
+            if len(results) < 6:
+                count = 1 if results else 5
+                response["message"]["tool_calls"] = [
+                    {"function": {"name": "workspace_command", "arguments": {"command": "pwd"}}}
+                    for _ in range(count)
+                ]
+            else:
+                assert len(results) == 6 and all(result["content"] for result in results)
+                response["message"]["content"] = "received all six tool results"
         if trail[-1] == "verify configured agent":
             response["message"]["content"] = json.dumps([request["model"], request["messages"][0]["content"]])
         if trail[-1] == "verify recalled notes":
@@ -109,6 +121,15 @@ def check(binary, sandbox):
             assert [message["text"] for message in settled(task["id"])] == [
                 "first", "first", "second", "first | second",
             ]
+
+            tool_agent = request("/api/v1/agents", {
+                "name": "Tool rounds", "model": "fixture", "workspace_commands": True, "instructions": "",
+            })
+            tool_task = dict(task, id=str(uuid4()), agent_id=tool_agent["id"], text="exercise tool rounds")
+            request("/api/v1/tasks", tool_task)
+            tool_messages = settled(tool_task["id"])
+            assert sum(m["role"] == "tool" for m in tool_messages) == 6
+            assert tool_messages[-1]["text"] == "received all six tool results"
 
             if sandbox:
                 command = dict(task, id=str(uuid4()), action="command",
