@@ -1,12 +1,15 @@
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use octopus_protocol::{Action, ProviderKind, Role};
+use octopus_protocol::{
+    Action, MainOptions, ModelCapabilities, ProviderKind, ReasoningValue, Role,
+};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
 
 use crate::{
     codex::{self, Codex},
@@ -28,6 +31,7 @@ struct Backend {
     endpoint: Url,
     client: Client,
     authorization: Option<HeaderValue>,
+    capabilities: Mutex<Option<(String, Instant, ModelCapabilities)>>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +77,7 @@ impl ToolAction {
 struct Toolset {
     workspace: bool,
     codex: bool,
+    web_search: bool,
 }
 
 struct ToolCall {
@@ -131,6 +136,16 @@ impl Providers {
         self.backend(kind).is_some()
     }
 
+    pub async fn capabilities(&self, model: &str, refresh: bool) -> Result<ModelCapabilities> {
+        if model.is_empty() {
+            return Ok(ModelCapabilities::default());
+        }
+        self.backend(self.default)
+            .context("Model provider is not configured")?
+            .capabilities(model, refresh)
+            .await
+    }
+
     fn backend(&self, kind: ProviderKind) -> Option<&Backend> {
         self.backends.iter().find(|backend| backend.kind == kind)
     }
@@ -179,7 +194,39 @@ impl Backend {
             endpoint,
             client,
             authorization,
+            capabilities: Mutex::new(None),
         })
+    }
+
+    async fn capabilities(&self, model: &str, refresh: bool) -> Result<ModelCapabilities> {
+        let mut cache = self.capabilities.lock().await;
+        if !refresh
+            && let Some((cached_model, time, capabilities)) = cache.as_ref()
+            && cached_model == model
+            && time.elapsed() < Duration::from_secs(300)
+        {
+            return Ok(capabilities.clone());
+        }
+        let mut url = self.endpoint.clone();
+        let request = match self.kind {
+            ProviderKind::Ollama => {
+                url.set_path("/api/show");
+                self.client.post(url).json(&json!({"model": model}))
+            }
+            ProviderKind::OpenRouter => {
+                url.set_path("/api/v1/models");
+                self.client.get(url)
+            }
+        };
+        let value = self
+            .request_json(request.timeout(Duration::from_secs(8)), 12 * 1024 * 1024)
+            .await?;
+        let capabilities = match self.kind {
+            ProviderKind::Ollama => ollama_capabilities(&value),
+            ProviderKind::OpenRouter => openrouter_capabilities(&value, model),
+        };
+        *cache = Some((model.into(), Instant::now(), capabilities.clone()));
+        Ok(capabilities)
     }
 
     async fn reply(
@@ -188,8 +235,8 @@ impl Backend {
         messages: &[Value],
         tools: Toolset,
         remaining: usize,
+        reasoning: Option<&ReasoningValue>,
     ) -> Result<Reply> {
-        let label = self.kind.label();
         let mut payload = json!({
             "model": model,
             "messages": messages,
@@ -199,7 +246,17 @@ impl Backend {
             ProviderKind::Ollama => payload["options"] = json!({"num_predict": 2048}),
             ProviderKind::OpenRouter => payload["max_completion_tokens"] = json!(2048),
         }
-        if tools.workspace || tools.codex {
+        match (self.kind, reasoning) {
+            (ProviderKind::Ollama, Some(value)) => payload["think"] = json!(value),
+            (ProviderKind::OpenRouter, Some(ReasoningValue::Level(effort))) => {
+                payload["reasoning"] = json!({"effort":effort});
+                if effort != "none" {
+                    payload["max_completion_tokens"] = json!(8192);
+                }
+            }
+            _ => {}
+        }
+        if tools.workspace || tools.codex || tools.web_search {
             let mut declarations = Vec::new();
             if tools.workspace {
                 declarations.push(tool_definition(
@@ -211,15 +268,33 @@ impl Backend {
             if tools.codex {
                 declarations.push(tool_definition(codex::TOOL, "Ask Codex to investigate a coding task in the current project and return findings or suggested changes.", "prompt"));
             }
-            payload["tools"] = json!(declarations);
-            if self.kind == ProviderKind::OpenRouter {
-                payload["provider"] = json!({"require_parameters": true});
-                if remaining == 0 {
-                    payload["tool_choice"] = json!("none");
+            if tools.web_search && self.kind == ProviderKind::OpenRouter && remaining > 0 {
+                declarations.push(json!({"type":"openrouter:web_search"}));
+            }
+            if !declarations.is_empty() {
+                payload["tools"] = json!(declarations);
+                if self.kind == ProviderKind::OpenRouter {
+                    payload["provider"] = json!({"require_parameters": true});
+                    if remaining == 0 {
+                        payload["tool_choice"] = json!("none");
+                    }
                 }
             }
         }
-        let mut request = self.client.post(self.endpoint.clone()).json(&payload);
+        let request = self.client.post(self.endpoint.clone()).json(&payload);
+        self.decode(
+            self.request_json(request, MAX_REPLY_BYTES).await?,
+            tools,
+            remaining,
+        )
+    }
+
+    async fn request_json(
+        &self,
+        mut request: reqwest::RequestBuilder,
+        limit: usize,
+    ) -> Result<Value> {
+        let label = self.kind.label();
         if let Some(authorization) = &self.authorization {
             request = request.header(AUTHORIZATION, authorization.clone());
         }
@@ -239,14 +314,13 @@ impl Backend {
             .with_context(|| format!("Could not read {label} response"))?
         {
             ensure!(
-                bytes.len() + chunk.len() <= MAX_REPLY_BYTES,
+                bytes.len() + chunk.len() <= limit,
                 "{label} response exceeds the size limit"
             );
             bytes.extend_from_slice(&chunk);
         }
-        let reply: Value = serde_json::from_slice(&bytes)
-            .with_context(|| format!("{label} returned an invalid chat response"))?;
-        self.decode(reply, tools, remaining)
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("{label} returned an invalid response"))
     }
 
     fn decode(&self, reply: Value, tools: Toolset, remaining: usize) -> Result<Reply> {
@@ -319,7 +393,7 @@ impl Backend {
             }
         }
         Ok(Reply {
-            content,
+            content: content.map(|content| with_citations(content, &message["annotations"])),
             assistant,
             calls: verified,
         })
@@ -341,6 +415,121 @@ fn tool_definition(name: &str, description: &str, input: &str) -> Value {
     json!({"type":"function", "function":{"name":name, "description":description,
         "parameters":{"type":"object", "properties":{(input):{"type":"string"}},
             "required":[input], "additionalProperties":false}}})
+}
+
+fn reasoning_value(value: &Value) -> Option<ReasoningValue> {
+    match value {
+        Value::Bool(enabled) => Some(ReasoningValue::Toggle(*enabled)),
+        Value::String(level)
+            if !level.is_empty()
+                && level.len() <= 32
+                && level
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) =>
+        {
+            Some(ReasoningValue::Level(level.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn ollama_capabilities(model: &Value) -> ModelCapabilities {
+    let mut values: Vec<_> = model["thinking"]["values"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(reasoning_value)
+        .collect();
+    if values == [ReasoningValue::Toggle(false)] {
+        values.clear();
+    }
+    ModelCapabilities {
+        reasoning_values: values,
+        reasoning_default: reasoning_value(&model["thinking"]["default"]),
+        tools: model["capabilities"]
+            .as_array()
+            .map(|items| items.iter().any(|value| value == "tools")),
+        web_search: false,
+    }
+}
+
+fn openrouter_capabilities(catalogue: &Value, id: &str) -> ModelCapabilities {
+    let Some(model) = catalogue["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|model| model["id"] == id)
+    else {
+        return ModelCapabilities::default();
+    };
+    let reasoning = &model["reasoning"];
+    let mut values = match reasoning.get("supported_efforts") {
+        Some(Value::Array(efforts)) => efforts
+            .iter()
+            .filter(|effort| effort.is_string())
+            .filter_map(reasoning_value)
+            .collect(),
+        Some(Value::Null) => ["max", "xhigh", "high", "medium", "low", "minimal", "none"]
+            .into_iter()
+            .map(|level| ReasoningValue::Level(level.into()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if reasoning["mandatory"] == true {
+        values.retain(|value| !matches!(value, ReasoningValue::Level(level) if level == "none"));
+    }
+    let tools = model["supported_parameters"]
+        .as_array()
+        .map(|items| items.iter().any(|value| value == "tools"));
+    ModelCapabilities {
+        reasoning_values: values,
+        reasoning_default: reasoning_value(&reasoning["default_effort"]),
+        web_search: tools == Some(true),
+        tools,
+    }
+}
+
+fn with_citations(mut content: String, annotations: &Value) -> String {
+    let mut seen = HashSet::new();
+    for annotation in annotations.as_array().into_iter().flatten() {
+        if annotation["type"] != "url_citation" {
+            continue;
+        }
+        let citation = annotation.get("url_citation").unwrap_or(annotation);
+        let Some(url) = citation["url"]
+            .as_str()
+            .filter(|url| url.len() <= 2048)
+            .and_then(|url| Url::parse(url).ok())
+        else {
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !seen.insert(url.clone())
+        {
+            continue;
+        }
+        if seen.len() == 1 {
+            content.push_str("\n\nSources:\n");
+        }
+        let title = citation["title"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        content.push_str(&format!(
+            "- {} {}\n",
+            title.chars().take(120).collect::<String>(),
+            url
+        ));
+        if seen.len() == 8 {
+            break;
+        }
+    }
+    content
 }
 
 pub async fn execute(
@@ -386,15 +575,36 @@ pub async fn execute(
         Some(json!({"role": role, "content": message.text}))
     }));
 
-    let codex = codex.filter(|_| job.task.agent_id == "octopus");
+    let main = job.task.agent_id == "octopus";
+    let mut options = if main {
+        store.main_options(job.provider, &job.model)?
+    } else {
+        MainOptions::default()
+    };
+    if (options.reasoning.is_some() || options.web_search)
+        && let Ok(capabilities) = provider.capabilities(&job.model, false).await
+    {
+        options.reasoning = options
+            .reasoning
+            .filter(|value| capabilities.reasoning_values.contains(value));
+        options.web_search &= capabilities.web_search;
+    }
+    let codex = codex.filter(|_| main);
     let tools = Toolset {
         workspace: job.workspace_commands,
         codex: codex.is_some(),
+        web_search: job.provider == ProviderKind::OpenRouter && options.web_search,
     };
     let mut remaining = MAX_TOOL_CALLS;
     loop {
         let reply = provider
-            .reply(&job.model, &messages, tools, remaining)
+            .reply(
+                &job.model,
+                &messages,
+                tools,
+                remaining,
+                options.reasoning.as_ref(),
+            )
             .await?;
         if reply.calls.is_empty() {
             let content = reply
@@ -436,9 +646,96 @@ pub async fn execute(
 
 #[cfg(test)]
 mod tests {
-    use axum::{Json, Router, http::HeaderMap, routing::post};
+    use axum::{
+        Json, Router,
+        http::HeaderMap,
+        routing::{get, post},
+    };
 
     use super::*;
+
+    #[tokio::test]
+    async fn openrouter_catalogue_controls_effort_and_native_search() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Url::parse(&format!(
+            "http://{}/api/v1/chat/completions",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let router = Router::new()
+            .route("/api/v1/models", get(|| async {
+                Json(json!({"data":[{"id":"fixture/search","supported_parameters":["tools","reasoning"],
+                    "reasoning":{"supported_efforts":["high","medium","none"],"default_effort":"medium","mandatory":true}}]}))
+            }))
+            .route("/api/v1/chat/completions", post(|Json(payload): Json<Value>| async move {
+                assert_eq!(payload["reasoning"]["effort"], "high");
+                assert_eq!(payload["tools"][0]["type"], "openrouter:web_search");
+                assert_eq!(payload["provider"]["require_parameters"], true);
+                Json(json!({"choices":[{"message":{"role":"assistant","content":"Found the update.",
+                    "annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com/update","title":"Update"}},
+                      {"type":"url_citation","url_citation":{"url":"file:///tmp/private","title":"Ignore"}}]}}]}))
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let provider =
+            Backend::new(ProviderKind::OpenRouter, endpoint, Some("fixture-key")).unwrap();
+        let capabilities = provider
+            .capabilities("fixture/search", false)
+            .await
+            .unwrap();
+        assert!(capabilities.web_search);
+        assert_eq!(
+            capabilities.reasoning_values,
+            [
+                ReasoningValue::Level("high".into()),
+                ReasoningValue::Level("medium".into())
+            ]
+        );
+        let reply = provider
+            .reply(
+                "fixture/search",
+                &[json!({"role":"user","content":"search"})],
+                Toolset {
+                    web_search: true,
+                    ..Toolset::default()
+                },
+                1,
+                capabilities.reasoning_values.first(),
+            )
+            .await
+            .unwrap();
+        let content = reply.content.unwrap();
+        assert!(content.contains("https://example.com/update"));
+        assert!(!content.contains("file:///"));
+        assert!(reply.calls.is_empty());
+        server.abort();
+    }
+
+    #[test]
+    fn ollama_preserves_boolean_and_named_thinking_controls() {
+        let toggles = ollama_capabilities(
+            &json!({"capabilities":["tools"],"thinking":{"values":[false,true],"default":false}}),
+        );
+        assert_eq!(
+            toggles.reasoning_values,
+            [ReasoningValue::Toggle(false), ReasoningValue::Toggle(true)]
+        );
+        assert_eq!(
+            toggles.reasoning_default,
+            Some(ReasoningValue::Toggle(false))
+        );
+        assert!(
+            ollama_capabilities(&json!({"thinking":{"values":[false]}}))
+                .reasoning_values
+                .is_empty()
+        );
+        let levels = ollama_capabilities(
+            &json!({"thinking":{"values":["regular","deep"],"default":"regular"}}),
+        );
+        assert_eq!(
+            levels.reasoning_values[1],
+            ReasoningValue::Level("deep".into())
+        );
+    }
 
     #[tokio::test]
     async fn openrouter_chat_and_tool_round_trip() {
@@ -496,6 +793,7 @@ mod tests {
                 &[json!({"role": "user", "content": "hello"})],
                 Toolset::default(),
                 0,
+                None,
             )
             .await
             .unwrap();
@@ -512,6 +810,7 @@ mod tests {
                     ..Toolset::default()
                 },
                 1,
+                None,
             )
             .await
             .unwrap();
@@ -528,6 +827,7 @@ mod tests {
                     ..Toolset::default()
                 },
                 0,
+                None,
             )
             .await
             .unwrap();

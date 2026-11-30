@@ -24,6 +24,60 @@ pub struct Application {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReasoningValue {
+    Toggle(bool),
+    Level(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MainOptions {
+    pub reasoning: Option<ReasoningValue>,
+    pub web_search: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCapabilities {
+    pub reasoning_values: Vec<ReasoningValue>,
+    pub reasoning_default: Option<ReasoningValue>,
+    pub web_search: bool,
+    pub tools: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainSettings {
+    pub provider: ProviderKind,
+    pub model: String,
+    pub capabilities: Option<ModelCapabilities>,
+    pub options: MainOptions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveMainSettings {
+    pub provider: ProviderKind,
+    pub model: String,
+    pub options: MainOptions,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexPluginState {
+    pub installed: bool,
+    pub installing: bool,
+    pub enabled: bool,
+    pub signed_in: bool,
+    pub login: Option<DeviceLogin>,
+    pub notice: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceLogin {
+    pub url: String,
+    pub code: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,

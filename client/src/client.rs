@@ -50,6 +50,14 @@ impl Session {
         self.request(self.client.get(self.url("/overview")))
     }
 
+    pub fn get<T: DeserializeOwned>(&self, route: &str, refresh: bool) -> Result<T, String> {
+        let mut url = self.url(route);
+        if refresh {
+            url.query_pairs_mut().append_pair("refresh", "true");
+        }
+        self.request(self.client.get(url))
+    }
+
     pub fn task(&self, id: &str) -> Result<Conversation, String> {
         self.request(self.client.get(self.url(&format!("/tasks/{id}"))))
     }

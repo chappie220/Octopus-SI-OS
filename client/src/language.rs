@@ -100,6 +100,63 @@ impl Language {
             "Model name is too long" => "模型名称过长",
             "Agent instructions exceed 8 KiB" => "智能体指令超过 8 KiB",
             "Not connected" => "尚未连接",
+            "Settings" => "设置",
+            "Plugins" => "插件",
+            "Main model" => "主模型",
+            "Provider default" => "提供方默认",
+            "Thinking level" => "思考档位",
+            "On" => "开启",
+            "Off" => "关闭",
+            "Minimal" => "最低",
+            "Low" => "低",
+            "Medium" => "中",
+            "High" => "高",
+            "Extra high" => "超高",
+            "Maximum" => "最高",
+            "This model does not advertise thinking levels" => "此模型的 API 未提供可选思考档位",
+            "OpenRouter web search" => "OpenRouter 联网搜索",
+            "Save settings" => "保存设置",
+            "Could not load model capabilities" => "无法获取模型能力",
+            "Loading model capabilities…" => "正在获取模型能力…",
+            "Refresh model capabilities" => "刷新模型能力",
+            "Codex runs on the Linux server" => "Codex 安装并运行在 Linux 服务端",
+            "Installing Codex…" => "正在安装 Codex…",
+            "Install Codex" => "安装 Codex",
+            "Enter the device code on the official ChatGPT page" => {
+                "在 ChatGPT 官方页面输入此设备码"
+            }
+            "Copy device code" => "复制设备码",
+            "Open ChatGPT sign-in" => "打开 ChatGPT 登录页",
+            "No browser is available" => "找不到可打开登录页的浏览器",
+            "Cancel sign-in" => "取消登录",
+            "Signed in to ChatGPT" => "已登录 ChatGPT",
+            "ChatGPT sign-in required" => "请登录 ChatGPT",
+            "Sign out of ChatGPT" => "退出 ChatGPT 登录",
+            "Sign in with ChatGPT" => "使用 ChatGPT 登录",
+            "Enabled for Main" => "已为主模型启用",
+            "Disabled for Main" => "主模型尚未启用此工具",
+            "Disable for Main" => "为主模型停用",
+            "Enable for Main" => "为主模型启用",
+            "Refresh plugin status" => "刷新插件状态",
+            "The Main model changed. Refresh settings." => "主模型已变更，请刷新设置",
+            "The model did not advertise this reasoning level" => "模型的 API 未声明支持此档位",
+            "OpenRouter web search requires a model with tool calling" => {
+                "OpenRouter 联网搜索需要支持工具调用的模型"
+            }
+            "The Main model does not support tool calling" => "主模型不支持工具调用",
+            "Could not read the Codex account" => "无法读取 Codex 账户状态",
+            "Could not install Codex on the Linux server" => "无法在 Linux 服务端安装 Codex",
+            "Install Codex first" => "请先安装 Codex",
+            "Codex installation is in progress" => "正在安装 Codex",
+            "Sign in with ChatGPT first" => "请先使用 ChatGPT 登录",
+            "The ChatGPT device code expired" => "ChatGPT 设备码已过期",
+            "ChatGPT sign-in did not complete" => "ChatGPT 登录未完成",
+            "Could not start ChatGPT sign-in. Check whether device code sign-in is enabled in ChatGPT Security." => {
+                "无法启动登录，请检查 ChatGPT 安全设置中的设备码登录选项"
+            }
+            "Codex did not find the two Octopus hooks on the server" => {
+                "服务端缺少 Octopus 的两个 Hooks"
+            }
             _ => english,
         }
     }

@@ -6,8 +6,8 @@ mod ui;
 
 use client::Session;
 use octopus_protocol::{
-    Action, Agent, Conversation, CreateAgent, CreateProject, CreateTask, Overview, Project,
-    SendMessage, Task,
+    Action, Agent, CodexPluginState, Conversation, CreateAgent, CreateProject, CreateTask,
+    MainOptions, MainSettings, Overview, Project, SaveMainSettings, SendMessage, Task,
 };
 use serde::Serialize;
 use ui::frame;
@@ -24,6 +24,8 @@ pub struct App {
     session: Option<Session>,
     workspace: Option<Overview>,
     conversation: Option<Conversation>,
+    settings: Option<MainSettings>,
+    plugin: Option<CodexPluginState>,
     fields: Fields,
     pending: Option<Work>,
     busy: bool,
@@ -39,6 +41,10 @@ enum Work {
     NewAgent(CreateAgent),
     NewTask(CreateTask),
     Send(String, SendMessage),
+    Settings(bool),
+    SaveSettings(SaveMainSettings),
+    Plugin(bool),
+    PluginAction(String),
 }
 
 struct Update {
@@ -46,6 +52,8 @@ struct Update {
     screen: Option<Screen>,
     workspace: Overview,
     conversation: Option<Conversation>,
+    settings: Option<MainSettings>,
+    plugin: Option<CodexPluginState>,
     clear_fields: bool,
 }
 
@@ -67,7 +75,7 @@ pub struct Completion {
 
 impl Request {
     pub fn run(self) -> Completion {
-        let refresh = matches!(self.work, Work::Refresh(_));
+        let refresh = matches!(self.work, Work::Refresh(_) | Work::Plugin(false));
         Completion {
             result: perform(self.work, self.session),
             refresh,
@@ -100,15 +108,7 @@ impl App {
     }
 
     pub fn frame(&self) -> Frame {
-        frame(
-            self.language,
-            &self.screen,
-            self.workspace.as_ref(),
-            self.conversation.as_ref(),
-            &self.fields,
-            self.busy && !self.refreshing,
-            &self.error,
-        )
+        frame(self)
     }
 
     fn go(&mut self, screen: Screen) {
@@ -148,7 +148,11 @@ impl App {
                         fetch: false,
                     };
                 }
-                self.pending = Some(Work::Refresh(self.screen.task_id().map(str::to_owned)));
+                self.pending = Some(if self.screen == Screen::Plugins {
+                    Work::Plugin(false)
+                } else {
+                    Work::Refresh(self.screen.task_id().map(str::to_owned))
+                });
                 self.busy = true;
                 self.refreshing = true;
                 return EventResult {
@@ -185,6 +189,37 @@ impl App {
             "open:Tasks" => self.go(Screen::Tasks(None)),
             "task_canvas" => self.go(Screen::NewTask(None)),
             "open:Applications" => self.go(Screen::Applications),
+            "open:Settings" => {
+                self.go(Screen::Settings);
+                self.queue(Work::Settings(false));
+            }
+            "open:Plugins" => {
+                self.go(Screen::Plugins);
+                self.queue(Work::Plugin(true));
+            }
+            "refresh_settings" => self.queue(Work::Settings(true)),
+            "refresh_plugin" => self.queue(Work::Plugin(true)),
+            "save_settings" => {
+                if let Some(settings) = &self.settings {
+                    let level = field("reasoning");
+                    let reasoning = if level == "auto" || level.is_empty() {
+                        None
+                    } else {
+                        serde_json::from_str(&level).ok()
+                    };
+                    self.queue(Work::SaveSettings(SaveMainSettings {
+                        provider: settings.provider,
+                        model: settings.model.clone(),
+                        options: MainOptions {
+                            reasoning,
+                            web_search: field("web_search") == "true",
+                        },
+                    }));
+                }
+            }
+            event if event.starts_with("plugin:") => {
+                self.queue(Work::PluginAction(event[7..].into()))
+            }
             "open:Drivers" => self.go(Screen::Drivers),
             "new_project" => self.go(Screen::NewProject),
             "new_agent" => self.go(Screen::NewAgent),
@@ -268,6 +303,14 @@ impl App {
                 let changed = !self.error.is_empty()
                     || self.workspace.as_ref() != Some(&update.workspace)
                     || self.conversation != update.conversation
+                    || update
+                        .settings
+                        .as_ref()
+                        .is_some_and(|settings| Some(settings) != self.settings.as_ref())
+                    || update
+                        .plugin
+                        .as_ref()
+                        .is_some_and(|plugin| Some(plugin) != self.plugin.as_ref())
                     || update.screen.is_some();
                 self.error.clear();
                 if let Some(session) = update.session {
@@ -282,6 +325,12 @@ impl App {
                 }
                 self.workspace = Some(update.workspace);
                 self.conversation = update.conversation;
+                if let Some(settings) = update.settings {
+                    self.settings = Some(settings);
+                }
+                if let Some(plugin) = update.plugin {
+                    self.plugin = Some(plugin);
+                }
                 changed || !refresh
             }
             Err(error) => {
@@ -297,6 +346,8 @@ fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
     let mut connected = None;
     let mut screen = None;
     let mut clear_fields = true;
+    let mut settings = None;
+    let mut plugin = None;
     let session = match &work {
         Work::Connect(origin, token) => {
             let session = Session::connect(origin, token)?;
@@ -333,6 +384,24 @@ fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
             session.post::<Task>(&format!("/tasks/{task}/messages"), &input)?;
             Some(task)
         }
+        Work::Settings(refresh) => {
+            settings = Some(session.get("/settings/main", refresh)?);
+            None
+        }
+        Work::SaveSettings(input) => {
+            settings = Some(session.post("/settings/main", &input)?);
+            None
+        }
+        Work::Plugin(refresh) => {
+            clear_fields = refresh;
+            plugin = Some(session.get("/plugins/codex", refresh)?);
+            None
+        }
+        Work::PluginAction(action) => {
+            let route = format!("/plugins/codex/{action}");
+            plugin = Some(session.post(&route, &())?);
+            None
+        }
     };
     let workspace = session.overview()?;
     let conversation = target
@@ -344,6 +413,8 @@ fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
         screen,
         workspace,
         conversation,
+        settings,
+        plugin,
         clear_fields,
     })
 }

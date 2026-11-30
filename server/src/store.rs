@@ -3,8 +3,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context, Result, bail, ensure};
 use octopus_protocol::{
-    Action, Agent, Conversation, CreateAgent, CreateTask, Message, Overview, Project, ProviderKind,
-    Role, SendMessage, Status, Task,
+    Action, Agent, Conversation, CreateAgent, CreateTask, MainOptions, Message, Overview, Project,
+    ProviderKind, Role, SendMessage, Status, Task,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
@@ -54,6 +54,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS telegram_cursor(
                 bot INTEGER PRIMARY KEY, next_update INTEGER NOT NULL, next_part INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS settings(
+                name TEXT PRIMARY KEY, value TEXT NOT NULL
+             );
              INSERT OR IGNORE INTO projects(id, name) VALUES ('home', 'Home');",
         )?;
         let has_provider: bool = db.query_row(
@@ -84,6 +87,43 @@ impl Store {
         self.0
             .lock()
             .map_err(|_| anyhow::anyhow!("state database lock was lost"))
+    }
+
+    pub fn setting(&self, name: &str) -> Result<Option<String>> {
+        Ok(self
+            .db()?
+            .query_row("SELECT value FROM settings WHERE name=?1", [name], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn save_setting(&self, name: &str, value: &str) -> Result<()> {
+        self.db()?.execute(
+            "INSERT INTO settings VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            params![name, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn main_options(&self, provider: ProviderKind, model: &str) -> Result<MainOptions> {
+        self.setting(&format!("main:{}:{model}", provider.as_str()))?
+            .map_or_else(
+                || Ok(MainOptions::default()),
+                |value| Ok(serde_json::from_str(&value)?),
+            )
+    }
+
+    pub fn save_main_options(
+        &self,
+        provider: ProviderKind,
+        model: &str,
+        options: &MainOptions,
+    ) -> Result<()> {
+        self.save_setting(
+            &format!("main:{}:{model}", provider.as_str()),
+            &serde_json::to_string(options)?,
+        )
     }
 
     pub fn overview(

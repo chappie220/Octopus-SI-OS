@@ -6,7 +6,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use octopus_protocol::Application;
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,8 +18,9 @@ const CONTEXT_LIMIT: usize = 64 * 1024;
 const RUN_ENV: &str = "OCTOPUS_CODEX_RUN";
 
 pub struct Codex {
-    executable: PathBuf,
-    profile: PathBuf,
+    pub(crate) executable: PathBuf,
+    pub(crate) profile: PathBuf,
+    pub(crate) managed_runtime: Option<PathBuf>,
     runs: PathBuf,
 }
 
@@ -38,29 +38,46 @@ struct HookInput {
 }
 
 impl Codex {
-    pub fn from_env(data: &Path) -> Result<Option<Self>> {
-        let Some(executable) = std::env::var_os("OCTOPUS_CODEX_BIN") else {
-            return Ok(None);
-        };
-        let executable = PathBuf::from(executable);
-        ensure!(
-            executable.is_absolute(),
-            "OCTOPUS_CODEX_BIN must be an absolute executable path"
-        );
-        let executable = executable
-            .canonicalize()
-            .context("Could not find the Codex executable")?;
-        ensure!(executable.is_file(), "OCTOPUS_CODEX_BIN must be a file");
-        let profile = std::env::var_os("OCTOPUS_CODEX_HOME")
-            .map(PathBuf::from)
-            .context("Set OCTOPUS_CODEX_HOME to a dedicated signed-in Codex profile")?;
-        ensure!(
-            profile.is_absolute(),
-            "OCTOPUS_CODEX_HOME must be an absolute directory path"
-        );
-        let profile = profile
-            .canonicalize()
-            .context("Could not find the dedicated Codex profile")?;
+    pub fn from_env(data: &Path) -> Result<Self> {
+        let (executable, profile, managed_runtime) =
+            if let Some(executable) = std::env::var_os("OCTOPUS_CODEX_BIN") {
+                let executable = PathBuf::from(executable);
+                ensure!(
+                    executable.is_absolute(),
+                    "OCTOPUS_CODEX_BIN must be an absolute executable path"
+                );
+                let executable = executable
+                    .canonicalize()
+                    .context("Could not find the Codex executable")?;
+                ensure!(executable.is_file(), "OCTOPUS_CODEX_BIN must be a file");
+                let profile = std::env::var_os("OCTOPUS_CODEX_HOME")
+                    .map(PathBuf::from)
+                    .context("Set OCTOPUS_CODEX_HOME to a dedicated Codex profile")?;
+                ensure!(
+                    profile.is_absolute(),
+                    "OCTOPUS_CODEX_HOME must be an absolute directory path"
+                );
+                (
+                    executable,
+                    profile
+                        .canonicalize()
+                        .context("Could not find the dedicated Codex profile")?,
+                    None,
+                )
+            } else {
+                let root = data.join("codex-plugin");
+                let profile = root.join("profile");
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&profile)?;
+                ensure!(
+                    profile.canonicalize()? == profile,
+                    "Codex plugin profile must be a real directory"
+                );
+                let runtime = root.join("runtime");
+                (runtime.join("bin/codex"), profile, Some(runtime))
+            };
         ensure!(
             profile.is_dir() && profile.metadata()?.permissions().mode() & 0o077 == 0,
             "OCTOPUS_CODEX_HOME must be a private directory (mode 0700)"
@@ -74,18 +91,53 @@ impl Codex {
             runs.canonicalize()? == runs,
             "Codex runtime directory must be a real directory"
         );
-        Ok(Some(Self {
+        Ok(Self {
             executable,
             profile,
             runs,
-        }))
+            managed_runtime,
+        })
     }
 
-    pub fn application(&self) -> Application {
-        Application {
-            name: "Codex".into(),
-            detail: "Main Agent tool · Hooks + MCP".into(),
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()),
+            )
+            .env("HOME", &self.profile)
+            .env("CODEX_HOME", &self.profile)
+            .env("LANG", "C.UTF-8")
+            .current_dir(&self.profile)
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if self.managed_runtime.is_some() {
+            command.args(["-c", "cli_auth_credentials_store=\"file\""]);
         }
+        command
+    }
+
+    pub fn prepare_hooks(&self) -> Result<()> {
+        if self.managed_runtime.is_none() {
+            return Ok(());
+        }
+        let path = self.profile.join("hooks.json");
+        let expected = hook_document()?;
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => file.write_all(&serde_json::to_vec_pretty(&expected)?)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let actual: Value =
+                    serde_json::from_str(&read_limited(File::open(path)?, CONTEXT_LIMIT)?)?;
+                ensure!(
+                    actual == expected,
+                    "The managed Octopus hooks have changed on the server"
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
     }
 
     pub async fn ask(&self, sandbox: &Sandbox, job: &Job, prompt: &str) -> Result<String> {
@@ -104,17 +156,9 @@ impl Codex {
         let binary = std::env::current_exe()?;
         let mcp_command = toml_value(binary.as_os_str())?;
         let mcp_run = toml_value(run.path().as_os_str())?;
-        let mut command = Command::new(&self.executable);
+        let mut command = self.command();
         command
-            .env_clear()
-            .env(
-                "PATH",
-                std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()),
-            )
-            .env("HOME", &self.profile)
-            .env("CODEX_HOME", &self.profile)
             .env(RUN_ENV, run.path())
-            .env("LANG", "C.UTF-8")
             .current_dir(run.path())
             .args([
                 "-a",
@@ -188,15 +232,20 @@ fn toml_value(path: &std::ffi::OsStr) -> Result<String> {
     )?)
 }
 
-pub fn hook_config() -> Result<()> {
+pub fn hook_command() -> Result<String> {
     let exe = std::env::current_exe()?;
     let exe = exe.to_str().context("Octopus path must be UTF-8")?;
-    let command = format!("'{}' codex-hook", exe.replace('\'', "'\\''"));
+    Ok(format!("'{}' codex-hook", exe.replace('\'', "'\\''")))
+}
+
+fn hook_document() -> Result<Value> {
+    let command = hook_command()?;
     let handler = json!([{ "hooks": [{ "type":"command", "command":command, "timeout": 5 }] }]);
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&json!({"hooks":{"SessionStart":handler,"Stop":handler}}))?
-    );
+    Ok(json!({"hooks":{"SessionStart":handler,"Stop":handler}}))
+}
+
+pub fn hook_config() -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(&hook_document()?)?);
     Ok(())
 }
 

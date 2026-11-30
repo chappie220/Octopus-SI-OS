@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod codex;
+mod codex_plugin;
 mod model;
 mod sandbox;
 mod store;
@@ -15,15 +16,15 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path as RoutePath, Request, State},
+    extract::{DefaultBodyLimit, Path as RoutePath, Query, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use octopus_protocol::{
-    API, ApiError, Application, CreateAgent, CreateProject, CreateTask, MESSAGE_BYTES, SendMessage,
-    valid_token,
+    API, ApiError, Application, CreateAgent, CreateProject, CreateTask, MESSAGE_BYTES,
+    MainSettings, SaveMainSettings, SendMessage, valid_token,
 };
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -38,7 +39,8 @@ struct StateData {
     store: Arc<Store>,
     queued: Arc<Notify>,
     providers: Arc<Providers>,
-    codex: Option<Arc<codex::Codex>>,
+    main_model: String,
+    codex: Arc<codex_plugin::Plugin>,
     applications: Vec<Application>,
     token_hash: [u8; 32],
 }
@@ -97,12 +99,11 @@ async fn serve() -> Result<()> {
         providers.default,
     )?);
     let sandbox = Sandbox::open(&data)?;
-    let codex = codex::Codex::from_env(&data)?.map(Arc::new);
+    let codex = Arc::new(codex_plugin::Plugin::new(codex::Codex::from_env(&data)?));
     let telegram = telegram::Telegram::from_env()?;
-    let applications = codex
+    let applications = telegram
         .iter()
-        .map(|connector| connector.application())
-        .chain(telegram.iter().map(telegram::Telegram::application))
+        .map(telegram::Telegram::application)
         .collect();
     if let Err(error) = sandbox.recover(&store).await {
         eprintln!("Sandbox recovery: {error:#}");
@@ -112,12 +113,19 @@ async fn serve() -> Result<()> {
         store,
         queued: Arc::new(Notify::new()),
         providers,
+        main_model: default_model,
         codex,
         applications,
         token_hash,
     };
     let api = Router::new()
         .route("/overview", get(overview))
+        .route(
+            "/settings/main",
+            get(read_main_settings).post(save_main_settings),
+        )
+        .route("/plugins/codex", get(inspect_codex))
+        .route("/plugins/codex/{action}", post(codex_action))
         .route("/projects", post(create_project))
         .route("/agents", post(create_agent))
         .route("/tasks", post(create_task))
@@ -168,8 +176,9 @@ async fn run_queue(
             return Ok(());
         }
         if let Some(job) = state.store.claim()? {
+            let codex = state.codex.connector(&state.store)?;
             let result = tokio::select! {
-                result = model::execute(&job, &state.providers, &sandbox, &state.store, state.codex.as_deref()) => result,
+                result = model::execute(&job, &state.providers, &sandbox, &state.store, codex) => result,
                 _ = stop.changed() => {
                     if let Err(error) = sandbox.recover(&state.store).await {
                         eprintln!("Sandbox shutdown: {error:#}");
@@ -250,11 +259,121 @@ async fn overview(State(state): State<StateData>) -> Response {
         state
             .store
             .overview(provider, state.providers.available(), IMAGE.into())
-            .map(|mut overview| {
+            .and_then(|mut overview| {
                 overview.applications = state.applications;
-                overview
+                if state.codex.connector(&state.store)?.is_some() {
+                    overview.applications.insert(
+                        0,
+                        Application {
+                            name: "Codex".into(),
+                            detail: "Main Agent tool · Hooks + MCP".into(),
+                        },
+                    );
+                }
+                Ok(overview)
             }),
         StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
+#[derive(serde::Deserialize)]
+struct CapabilityQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn read_main_settings(
+    State(state): State<StateData>,
+    Query(query): Query<CapabilityQuery>,
+) -> Response {
+    let capabilities = state
+        .providers
+        .capabilities(&state.main_model, query.refresh)
+        .await
+        .ok();
+    let provider = state.providers.default;
+    respond(
+        state
+            .store
+            .main_options(provider, &state.main_model)
+            .map(|options| MainSettings {
+                provider,
+                model: state.main_model,
+                capabilities,
+                options,
+            }),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
+async fn save_main_settings(
+    State(state): State<StateData>,
+    Json(input): Json<SaveMainSettings>,
+) -> Response {
+    let result = async {
+        let provider = state.providers.default;
+        ensure!(
+            input.provider == provider && input.model == state.main_model,
+            "The Main model changed. Refresh settings."
+        );
+        let capabilities = state
+            .providers
+            .capabilities(&state.main_model, false)
+            .await
+            .ok();
+        if let Some(reasoning) = &input.options.reasoning {
+            ensure!(
+                capabilities
+                    .as_ref()
+                    .is_some_and(|value| value.reasoning_values.contains(reasoning)),
+                "The model did not advertise this reasoning level"
+            );
+        }
+        ensure!(
+            !input.options.web_search
+                || capabilities.as_ref().is_some_and(|value| value.web_search),
+            "OpenRouter web search requires a model with tool calling"
+        );
+        state
+            .store
+            .save_main_options(provider, &state.main_model, &input.options)?;
+        Ok(MainSettings {
+            provider,
+            model: state.main_model,
+            capabilities,
+            options: input.options,
+        })
+    }
+    .await;
+    respond(result, StatusCode::BAD_REQUEST)
+}
+
+async fn inspect_codex(
+    State(state): State<StateData>,
+    Query(query): Query<CapabilityQuery>,
+) -> Response {
+    respond(
+        state.codex.inspect(&state.store, query.refresh).await,
+        StatusCode::BAD_REQUEST,
+    )
+}
+
+async fn codex_action(
+    State(state): State<StateData>,
+    RoutePath(action): RoutePath<String>,
+) -> Response {
+    if action == "enable"
+        && let Ok(capabilities) = state.providers.capabilities(&state.main_model, false).await
+        && capabilities.tools == Some(false)
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "The Main model does not support tool calling",
+        );
+    }
+    respond(
+        state.codex.action(&state.store, &action).await,
+        StatusCode::BAD_REQUEST,
     )
 }
 

@@ -2,6 +2,10 @@ package dev.octopus;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -13,6 +17,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.text.InputType;
@@ -30,6 +35,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -445,8 +451,13 @@ public final class OctopusActivity extends Activity {
     private LinearLayout navigation(String destination, boolean labeled) {
         LinearLayout rail = column();
         rail.setPadding(dp(4), dp(8), dp(4), dp(8));
-        for (String name : new String[]{"Home", "Tasks", "Applications", "Drivers", "Disconnect"}) {
-            if (name.equals("Disconnect")) rail.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout destinations = column();
+        scroll.addView(destinations);
+        rail.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        for (String name : new String[]{"Home", "Tasks", "Applications", "Plugins", "Drivers", "Settings", "Disconnect"}) {
+            LinearLayout parent = name.equals("Disconnect") ? rail : destinations;
             Runnable activate = () -> submit(name.equals("Disconnect") ? "disconnect"
                     : name.equals("Tasks") ? "task_canvas" : "open:" + name);
             boolean selected = destination.equals(name);
@@ -464,9 +475,9 @@ public final class OctopusActivity extends Activity {
                 icon.setPadding(dp(8), dp(8), dp(8), dp(8));
                 row.addView(icon, new LinearLayout.LayoutParams(dp(36), dp(36)));
                 row.addView(text(tr(name), 15, INK));
-                rail.addView(row, layout);
+                parent.addView(row, layout);
             } else {
-                rail.addView(iconButton(name, selected, activate), layout);
+                parent.addView(iconButton(name, selected, activate), layout);
             }
         }
         return rail;
@@ -656,6 +667,27 @@ public final class OctopusActivity extends Activity {
                 group.addView(list);
                 return group;
             }
+            case "browser_link": {
+                Button link = button(item.getString("label"), "", true);
+                Uri url = Uri.parse(item.getString("url"));
+                link.setOnClickListener(view -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, url));
+                    } catch (ActivityNotFoundException error) {
+                        Toast.makeText(this, tr("No browser is available"), Toast.LENGTH_LONG).show();
+                    }
+                });
+                return link;
+            }
+            case "copy": {
+                Button copy = button(item.getString("label"), "", true);
+                String value = item.getString("value");
+                copy.setOnClickListener(view -> {
+                    ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                    if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(tr("Copy device code"), value));
+                });
+                return copy;
+            }
             case "message": {
                 LinearLayout bubble = column();
                 String style = item.getString("style");
@@ -772,6 +804,18 @@ public final class OctopusActivity extends Activity {
                     for (int x : new int[]{4, 13}) for (int y : new int[]{4, 13}) {
                         canvas.drawRoundRect(x, y, x + 7, y + 7, 1.5f, 1.5f, paint);
                     }
+                    break;
+                case "Plugins":
+                    line(canvas, 4, 8, 9, 8, 9, 4, 14, 4, 14, 8, 20, 8, 20, 14,
+                            16, 14, 16, 19, 10, 19, 10, 16, 4, 16, 4, 8);
+                    break;
+                case "Settings":
+                    canvas.drawLine(5, 7, 19, 7, paint);
+                    canvas.drawLine(5, 12, 19, 12, paint);
+                    canvas.drawLine(5, 17, 19, 17, paint);
+                    canvas.drawLine(10, 5, 10, 9, paint);
+                    canvas.drawLine(15, 10, 15, 14, paint);
+                    canvas.drawLine(8, 15, 8, 19, paint);
                     break;
                 case "Drivers":
                     line(canvas, 8, 4, 8, 9);

@@ -48,7 +48,27 @@ API 在 `127.0.0.1:4180` 监听，可通过
 `OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS 反向代理，把 `/api/v1/`
 和 Authorization 请求头转发到服务端。
 
-## Codex 连接器
+## 主模型设置
+
+Android 和 Windows 连接服务端后，在 **设置** 里查看当前 Main 模型、调整思考档位。
+Octopus 从 Ollama 的 `/api/show` 或 OpenRouter 的 `/api/v1/models` 读取能力。
+“提供方默认”沿用模型的默认行为。提供方未给出档位时，界面只显示能力状态。
+在同一页打开 **OpenRouter 联网搜索**，该功能使用 OpenRouter 的
+`openrouter:web_search` 服务端工具，回复会保留搜索来源。模型需要支持工具调用，
+搜索可能产生额外的 OpenRouter 费用。设置按 Main 的提供方和模型保存。
+
+## 在客户端安装 Codex 插件
+
+升级 Linux 服务端和客户端后，打开 **插件 → Codex → 安装 Codex**。Linux x86_64 和
+aarch64 会下载并校验固定版本的官方 Codex CLI，安装到 `$OCTOPUS_DATA/codex-plugin/`。
+安装完成后点击 **使用 ChatGPT 登录**，打开官方授权页并输入应用显示的设备码。
+如果 ChatGPT 要求开启设备码登录，请在 ChatGPT 的安全设置中启用它。
+
+返回 Octopus 点 **为主模型启用**，Main 就可以调用 `codex_delegate`。选择支持工具调用的
+Ollama 或 OpenRouter 模型。Codex 插件用 ChatGPT 登录授权执行委托，在服务端保管
+自己的登录状态，可在插件页退出登录。
+
+### 使用已安装的 Codex CLI
 
 Linux 上安装支持 `SessionStart` 和 `Stop` Hooks 的 Codex CLI，并用服务用户准备独立的登录配置。
 
@@ -64,8 +84,8 @@ CODEX_HOME="$OCTOPUS_CODEX_HOME" "$OCTOPUS_CODEX_BIN" login
 Codex，在 `/hooks` 中检查并信任这两个 Hook，再以相同环境启动 `./octopus serve`。
 移动 `octopus` 可执行文件后，重新生成 Hooks 以更新路径。
 
-Home 和选用内置 Octopus Agent 的任务可以调用 `codex_delegate`。选择支持工具调用的
-Ollama 或 OpenRouter 模型。主 Agent 把委托交给 `codex exec`，同时启动本地 stdio
+Home 和选用内置 Octopus Agent 的任务可以调用 `codex_delegate`。主 Agent 把委托交给
+`codex exec`，同时启动本地 stdio
 MCP 服务。Codex 可以查询当前 Project 信息、读取其中的普通文本文件并返回建议。
 项目文件只读，模型的终端工具关闭。活动记录显示 Hook 生命周期和 Codex 的最终回复，
 项目文件会在工具读取后提交到所登录的 Codex 服务。

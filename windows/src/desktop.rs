@@ -225,7 +225,13 @@ impl eframe::App for Desktop {
                             "Applications",
                             matches!(screen, Screen::Applications),
                         ),
+                        (Icon::Plugins, "Plugins", matches!(screen, Screen::Plugins)),
                         (Icon::Drivers, "Drivers", matches!(screen, Screen::Drivers)),
+                        (
+                            Icon::Settings,
+                            "Settings",
+                            matches!(screen, Screen::Settings),
+                        ),
                     ] {
                         if icon_button(ui, icon, selected, language.text(label)).clicked() {
                             event = Some(format!("open:{label}"));
@@ -803,6 +809,14 @@ fn draw_control(
                 *value = checked.to_string();
             }
         }
+        Control::BrowserLink { label, url } => {
+            ui.hyperlink_to(label, url);
+        }
+        Control::Copy { label, value } => {
+            if ui.button(label).clicked() {
+                ui.ctx().copy_text(value.clone());
+            }
+        }
         Control::Message {
             speaker,
             text,
@@ -843,6 +857,8 @@ enum Icon {
     Tasks,
     Applications,
     Drivers,
+    Plugins,
+    Settings,
     Disconnect,
     Add,
     Send,
@@ -918,6 +934,27 @@ fn paint_icon(painter: &egui::Painter, icon: Icon, center: egui::Pos2, color: Co
                 for y in [-7.0, 1.0] {
                     box_(x, y, 6.0, 6.0);
                 }
+            }
+        }
+        Icon::Plugins => line(&[
+            [-7.0, -4.0],
+            [-2.0, -4.0],
+            [-2.0, -7.0],
+            [2.0, -7.0],
+            [2.0, -4.0],
+            [7.0, -4.0],
+            [7.0, 1.0],
+            [4.0, 1.0],
+            [4.0, 6.0],
+            [-1.0, 6.0],
+            [-1.0, 3.0],
+            [-7.0, 3.0],
+            [-7.0, -4.0],
+        ]),
+        Icon::Settings => {
+            for (y, mark) in [(-5.0, -2.0), (0.0, 3.0), (5.0, -3.0)] {
+                line(&[[-7.0, y], [7.0, y]]);
+                line(&[[mark, y - 2.0], [mark, y + 2.0]]);
             }
         }
         Icon::Drivers => {

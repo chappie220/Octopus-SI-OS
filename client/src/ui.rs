@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use octopus_protocol::{Conversation, Overview, Role};
+use octopus_protocol::{CodexPluginState, MainSettings, Overview, ReasoningValue, Role};
 use serde::Serialize;
 
-use crate::Language;
+use crate::{App, Language};
 
 pub type Fields = BTreeMap<String, String>;
 
@@ -18,6 +18,8 @@ pub enum Screen {
     Tasks(Option<String>),
     Task(String),
     Applications,
+    Settings,
+    Plugins,
     Drivers,
     NewProject,
     NewAgent,
@@ -41,6 +43,8 @@ impl Screen {
             Self::Agents => "Agents",
             Self::Tasks(_) | Self::Task(_) => "Tasks",
             Self::Applications => "Applications",
+            Self::Settings => "Settings",
+            Self::Plugins => "Plugins",
             Self::Drivers => "Drivers",
             Self::NewProject => "New Project",
             Self::NewAgent => "New Agent",
@@ -103,6 +107,14 @@ pub enum Control {
         text: String,
         style: String,
     },
+    BrowserLink {
+        label: String,
+        url: String,
+    },
+    Copy {
+        label: String,
+        value: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -111,21 +123,24 @@ pub struct Choice {
     pub label: String,
 }
 
-pub fn frame(
-    language: Language,
-    current: &Screen,
-    workspace: Option<&Overview>,
-    conversation: Option<&Conversation>,
-    fields: &Fields,
-    busy: bool,
-    error: &str,
-) -> Frame {
+pub(super) fn frame(app: &App) -> Frame {
+    let language = app.language;
+    let current = &app.screen;
+    let workspace = app.workspace.as_ref();
+    let conversation = app.conversation.as_ref();
+    let settings = app.settings.as_ref();
+    let plugin = app.plugin.as_ref();
+    let fields = &app.fields;
+    let busy = app.busy && !app.refreshing;
+    let error = &app.error;
     let mut frame = Frame {
         heading: language.text(current.title()).into(),
         navigation: *current != Screen::Connect,
         destination: match current {
             Screen::Home => "Home",
             Screen::Applications => "Applications",
+            Screen::Settings => "Settings",
+            Screen::Plugins => "Plugins",
             Screen::Drivers => "Drivers",
             Screen::Connect | Screen::Menu => "",
             _ => "Tasks",
@@ -178,6 +193,8 @@ pub fn frame(
                 "Agents",
                 "Tasks",
                 "Applications",
+                "Settings",
+                "Plugins",
                 "Drivers",
             ] {
                 frame.body.push(button(
@@ -316,6 +333,8 @@ pub fn frame(
                 }
             }
         }
+        Screen::Settings => frame.body = settings_panel(language, settings, fields, busy),
+        Screen::Plugins => frame.body = plugin_panel(language, plugin, busy),
         Screen::Drivers => {
             frame.body.push(note(language.text("Container"), false));
             frame.body.push(note("Rootless Podman · crun", true));
@@ -422,6 +441,200 @@ pub fn frame(
         }
     }
     frame
+}
+
+fn reasoning_label(language: Language, value: &ReasoningValue) -> &str {
+    language.text(match value {
+        ReasoningValue::Toggle(true) => "On",
+        ReasoningValue::Toggle(false) => "Off",
+        ReasoningValue::Level(level) => match level.as_str() {
+            "none" => "Off",
+            "minimal" => "Minimal",
+            "low" => "Low",
+            "medium" => "Medium",
+            "high" => "High",
+            "xhigh" => "Extra high",
+            "max" => "Maximum",
+            _ => level,
+        },
+    })
+}
+
+fn settings_panel(
+    language: Language,
+    settings: Option<&MainSettings>,
+    fields: &Fields,
+    busy: bool,
+) -> Vec<Control> {
+    let t = |text: &'static str| language.text(text);
+    let mut rows = vec![note(t("Main model"), false)];
+    if let Some(settings) = settings {
+        rows.push(note(
+            &format!(
+                "{} · {}",
+                settings.provider.label(),
+                if settings.model.is_empty() {
+                    t("Model unconfigured")
+                } else {
+                    &settings.model
+                }
+            ),
+            true,
+        ));
+        if let Some(capabilities) = &settings.capabilities {
+            if capabilities.reasoning_values.is_empty() {
+                rows.push(note(
+                    t("This model does not advertise thinking levels"),
+                    true,
+                ));
+            } else {
+                let default = capabilities
+                    .reasoning_default
+                    .as_ref()
+                    .map(|value| {
+                        format!(
+                            "{} · {}",
+                            t("Provider default"),
+                            reasoning_label(language, value)
+                        )
+                    })
+                    .unwrap_or_else(|| t("Provider default").into());
+                let options: Vec<_> = capabilities
+                    .reasoning_values
+                    .iter()
+                    .map(|value| {
+                        (
+                            serde_json::to_string(value).expect("reasoning value encodes"),
+                            reasoning_label(language, value),
+                        )
+                    })
+                    .collect();
+                let selected = settings
+                    .options
+                    .reasoning
+                    .as_ref()
+                    .filter(|value| capabilities.reasoning_values.contains(value))
+                    .map(|value| {
+                        serde_json::to_string(value).expect("chosen reasoning value encodes")
+                    });
+                rows.push(choice(
+                    fields,
+                    "reasoning",
+                    t("Thinking level"),
+                    selected.as_deref().unwrap_or("auto"),
+                    [("auto", default.as_str())]
+                        .into_iter()
+                        .chain(options.iter().map(|(key, label)| (key.as_str(), *label))),
+                ));
+            }
+            if capabilities.web_search {
+                rows.push(Control::Check {
+                    id: "web_search".into(),
+                    label: t("OpenRouter web search").into(),
+                    checked: fields
+                        .get("web_search")
+                        .map_or(settings.options.web_search, |value| value == "true"),
+                });
+            }
+            if capabilities.web_search
+                || !capabilities.reasoning_values.is_empty()
+                || settings.options.reasoning.is_some()
+                || settings.options.web_search
+            {
+                rows.push(button(t("Save settings"), "save_settings", !busy));
+            }
+        } else {
+            rows.push(note(t("Could not load model capabilities"), true));
+        }
+    } else if busy {
+        rows.push(note(t("Loading model capabilities…"), true));
+    }
+    rows.push(button(
+        t("Refresh model capabilities"),
+        "refresh_settings",
+        !busy,
+    ));
+    rows
+}
+
+fn plugin_panel(language: Language, plugin: Option<&CodexPluginState>, busy: bool) -> Vec<Control> {
+    let t = |text: &'static str| language.text(text);
+    let mut rows = vec![
+        note("Codex", false),
+        note(t("Main Agent tool · Hooks + MCP"), true),
+    ];
+    if let Some(plugin) = plugin {
+        if let Some(notice) = &plugin.notice {
+            rows.push(note(language.text(notice), true));
+        }
+        if !plugin.installed {
+            rows.push(note(t("Codex runs on the Linux server"), true));
+            rows.push(button(
+                t(if plugin.installing {
+                    "Installing Codex…"
+                } else {
+                    "Install Codex"
+                }),
+                "plugin:install",
+                !busy && !plugin.installing,
+            ));
+        } else if let Some(login) = &plugin.login {
+            rows.push(note(
+                t("Enter the device code on the official ChatGPT page"),
+                true,
+            ));
+            rows.push(note(&login.code, false));
+            rows.push(Control::Copy {
+                label: t("Copy device code").into(),
+                value: login.code.clone(),
+            });
+            if let Ok(url) = reqwest::Url::parse(&login.url)
+                && url.scheme() == "https"
+                && url.host_str() == Some("auth.openai.com")
+                && url.path() == "/codex/device"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.port_or_known_default() == Some(443)
+            {
+                rows.push(Control::BrowserLink {
+                    label: t("Open ChatGPT sign-in").into(),
+                    url: url.into(),
+                });
+            }
+            rows.push(button(t("Cancel sign-in"), "plugin:cancel", !busy));
+        } else {
+            rows.push(note(
+                t(if plugin.signed_in {
+                    "Signed in to ChatGPT"
+                } else {
+                    "ChatGPT sign-in required"
+                }),
+                true,
+            ));
+            if plugin.signed_in {
+                rows.push(button(t("Sign out of ChatGPT"), "plugin:sign-out", !busy));
+            } else {
+                rows.push(button(t("Sign in with ChatGPT"), "plugin:sign-in", !busy));
+            }
+            rows.push(note(
+                t(if plugin.enabled {
+                    "Enabled for Main"
+                } else {
+                    "Disabled for Main"
+                }),
+                true,
+            ));
+            if plugin.enabled {
+                rows.push(button(t("Disable for Main"), "plugin:disable", !busy));
+            } else if plugin.signed_in {
+                rows.push(button(t("Enable for Main"), "plugin:enable", !busy));
+            }
+        }
+    }
+    rows.push(button(t("Refresh plugin status"), "refresh_plugin", !busy));
+    rows
 }
 
 fn tasks_panel(
