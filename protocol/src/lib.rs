@@ -13,7 +13,15 @@ pub struct Overview {
     pub provider: Option<String>,
     #[serde(default)]
     pub providers: Vec<ProviderKind>,
+    #[serde(default)]
+    pub applications: Vec<Application>,
     pub image: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Application {
+    pub name: String,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

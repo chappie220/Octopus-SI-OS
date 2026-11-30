@@ -48,6 +48,47 @@ API 在 `127.0.0.1:4180` 监听，可通过
 `OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS 反向代理，把 `/api/v1/`
 和 Authorization 请求头转发到服务端。
 
+## Codex 连接器
+
+Linux 上安装支持 `SessionStart` 和 `Stop` Hooks 的 Codex CLI，并用服务用户准备独立的登录配置。
+
+```sh
+export OCTOPUS_CODEX_BIN=/absolute/path/to/codex
+export OCTOPUS_CODEX_HOME="$HOME/.local/share/octopus-codex"
+install -d -m 700 "$OCTOPUS_CODEX_HOME"
+CODEX_HOME="$OCTOPUS_CODEX_HOME" "$OCTOPUS_CODEX_BIN" login
+./octopus codex-hooks
+```
+
+把最后一条命令输出的 Hooks 合并到 `$OCTOPUS_CODEX_HOME/hooks.json`。用该配置打开
+Codex，在 `/hooks` 中检查并信任这两个 Hook，再以相同环境启动 `./octopus serve`。
+移动 `octopus` 可执行文件后，重新生成 Hooks 以更新路径。
+
+Home 和选用内置 Octopus Agent 的任务可以调用 `codex_delegate`。选择支持工具调用的
+Ollama 或 OpenRouter 模型。主 Agent 把委托交给 `codex exec`，同时启动本地 stdio
+MCP 服务。Codex 可以查询当前 Project 信息、读取其中的普通文本文件并返回建议。
+项目文件只读，模型的终端工具关闭。活动记录显示 Hook 生命周期和 Codex 的最终回复，
+项目文件会在工具读取后提交到所登录的 Codex 服务。
+
+## Telegram
+
+在 BotFather 创建机器人，把 token 通过 Linux 服务的进程环境传入，并填写允许访问的
+私聊数字 ID。先在 Telegram 打开该机器人并发送 `/start`，然后发送普通文本。
+
+```sh
+# 通过服务配置注入 OCTOPUS_TELEGRAM_BOT_TOKEN
+export OCTOPUS_TELEGRAM_CHAT_ID='123456789' # 换成你的私聊数字 ID
+export OCTOPUS_TELEGRAM_MODE=home
+./octopus serve
+```
+
+`home` 在 Home 对话中提交消息。Android、Windows 和 Telegram 共用这段历史，
+机器人把对应的回复发回这条私聊。`separate` 是默认值，使用 Tasks 下单独的持久对话，
+同样由内置 Octopus Agent 回复。两种模式只接收配置 ID 对应用户的私聊文本。
+后台使用 Telegram 长轮询，同一机器人由一个 Octopus 实例负责收取消息。
+如果该机器人已有 Telegram webhook，先在旧集成里解除 webhook。
+连接器的启用状态和对话模式可在 **Applications** 查看。
+
 ## 沙盒
 
 Alpine 安装 `podman crun shadow-uidmap fuse-overlayfs`，Debian 或 Ubuntu
@@ -71,8 +112,9 @@ PID 及 IPC 命名空间。容器默认断网、根文件系统只读，并移�
 
 ## Android
 
-手机界面参考原桌面版的浅灰导航、项目与任务分组、圆角对话区。较宽屏幕显示
-左侧快捷导航，较窄屏幕可通过标题栏的 **Navigation** 打开菜单。
+手机沿用旧版移动布局的 48 dp 顶栏、全宽内容区和左侧抽屉。进入 **Tasks** 后，
+再次打开 **Navigation** 可查看 Projects、Agents 和 Tasks。起始画面保留 Octopus
+标记与带 Project / Agent 选择条的圆角输入区。平板也显示左侧快捷栏。
 
 APK 支持 Android 7.0 及以上的 arm64-v8a 和 x86_64。构建需要 Linux x86_64、
 JDK 21、Android SDK、NDK、`zip`，以及以下 Rust 目标。

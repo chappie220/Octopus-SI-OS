@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    codex::{self, Codex},
     sandbox::Sandbox,
     store::{Job, Store},
 };
@@ -48,9 +49,35 @@ struct WorkspaceCommand {
     command: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodexPrompt {
+    prompt: String,
+}
+
+enum ToolAction {
+    Command(String),
+    Codex(String),
+}
+
+impl ToolAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Command(_) => "workspace_command",
+            Self::Codex(_) => codex::TOOL,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Toolset {
+    workspace: bool,
+    codex: bool,
+}
+
 struct ToolCall {
     id: Option<String>,
-    command: String,
+    action: ToolAction,
 }
 
 struct Reply {
@@ -159,7 +186,8 @@ impl Backend {
         &self,
         model: &str,
         messages: &[Value],
-        tool_budget: Option<usize>,
+        tools: Toolset,
+        remaining: usize,
     ) -> Result<Reply> {
         let label = self.kind.label();
         let mut payload = json!({
@@ -171,20 +199,19 @@ impl Backend {
             ProviderKind::Ollama => payload["options"] = json!({"num_predict": 2048}),
             ProviderKind::OpenRouter => payload["max_completion_tokens"] = json!(2048),
         }
-        if let Some(remaining) = tool_budget {
-            payload["tools"] = json!([{
-                "type": "function",
-                "function": {
-                    "name": "workspace_command",
-                    "description": "Run a command in the current project's isolated Debian workspace.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {"command": {"type": "string"}},
-                        "required": ["command"],
-                        "additionalProperties": false
-                    }
-                }
-            }]);
+        if tools.workspace || tools.codex {
+            let mut declarations = Vec::new();
+            if tools.workspace {
+                declarations.push(tool_definition(
+                    "workspace_command",
+                    "Run a command in the current project's isolated Debian workspace.",
+                    "command",
+                ));
+            }
+            if tools.codex {
+                declarations.push(tool_definition(codex::TOOL, "Ask Codex to investigate a coding task in the current project and return findings or suggested changes.", "prompt"));
+            }
+            payload["tools"] = json!(declarations);
             if self.kind == ProviderKind::OpenRouter {
                 payload["provider"] = json!({"require_parameters": true});
                 if remaining == 0 {
@@ -219,10 +246,10 @@ impl Backend {
         }
         let reply: Value = serde_json::from_slice(&bytes)
             .with_context(|| format!("{label} returned an invalid chat response"))?;
-        self.decode(reply, tool_budget.unwrap_or(0))
+        self.decode(reply, tools, remaining)
     }
 
-    fn decode(&self, reply: Value, tool_budget: usize) -> Result<Reply> {
+    fn decode(&self, reply: Value, tools: Toolset, remaining: usize) -> Result<Reply> {
         let label = self.kind.label();
         let message = match self.kind {
             ProviderKind::Ollama => &reply["message"],
@@ -237,16 +264,12 @@ impl Backend {
             .with_context(|| format!("{label} returned invalid tool calls"))?;
         let calls = calls.unwrap_or_default();
         ensure!(
-            calls.len() <= tool_budget,
-            "Agent reached its workspace command limit"
+            calls.len() <= remaining,
+            "Agent reached its tool call limit"
         );
         let mut ids = HashSet::new();
         let mut verified = Vec::with_capacity(calls.len());
         for call in calls {
-            ensure!(
-                call.function.name == "workspace_command",
-                "{label} selected an unknown tool"
-            );
             let args = match self.kind {
                 ProviderKind::OpenRouter => {
                     let id = call
@@ -263,21 +286,27 @@ impl Backend {
                         .arguments
                         .as_str()
                         .context("OpenRouter tool arguments must be a JSON string")?;
-                    serde_json::from_str::<WorkspaceCommand>(encoded)
+                    serde_json::from_str(encoded).context("Invalid OpenRouter tool arguments")?
                 }
-                ProviderKind::Ollama => {
-                    serde_json::from_value::<WorkspaceCommand>(call.function.arguments)
+                ProviderKind::Ollama => call.function.arguments,
+            };
+            let action = match call.function.name.as_str() {
+                "workspace_command" if tools.workspace => {
+                    let args: WorkspaceCommand =
+                        serde_json::from_value(args).context("Invalid workspace command")?;
+                    crate::text(&args.command)?;
+                    ToolAction::Command(args.command)
                 }
-            }
-            .with_context(|| format!("{label} submitted an invalid workspace command"))?;
-            ensure!(
-                !args.command.trim().is_empty()
-                    && args.command.len() <= octopus_protocol::MESSAGE_BYTES,
-                "Workspace command exceeds its input limit",
-            );
+                codex::TOOL if tools.codex => {
+                    let args: CodexPrompt =
+                        serde_json::from_value(args).context("Invalid Codex prompt")?;
+                    ToolAction::Codex(crate::text(&args.prompt)?)
+                }
+                _ => anyhow::bail!("{label} selected a tool that is unavailable to this Agent"),
+            };
             verified.push(ToolCall {
                 id: call.id,
-                command: args.command,
+                action,
             });
         }
         let mut assistant = json!({"role": "assistant", "content": content});
@@ -299,7 +328,7 @@ impl Backend {
     fn tool_result(&self, call: &ToolCall, content: String) -> Value {
         match self.kind {
             ProviderKind::Ollama => json!({
-                "role": "tool", "tool_name": "workspace_command", "content": content,
+                "role": "tool", "tool_name": call.action.name(), "content": content,
             }),
             ProviderKind::OpenRouter => json!({
                 "role": "tool", "tool_call_id": call.id, "content": content,
@@ -308,11 +337,18 @@ impl Backend {
     }
 }
 
+fn tool_definition(name: &str, description: &str, input: &str) -> Value {
+    json!({"type":"function", "function":{"name":name, "description":description,
+        "parameters":{"type":"object", "properties":{(input):{"type":"string"}},
+            "required":[input], "additionalProperties":false}}})
+}
+
 pub async fn execute(
     job: &Job,
     providers: &Providers,
     sandbox: &Sandbox,
     store: &Store,
+    codex: Option<&Codex>,
 ) -> Result<String> {
     if job.action == Action::Command {
         ensure!(
@@ -350,14 +386,15 @@ pub async fn execute(
         Some(json!({"role": role, "content": message.text}))
     }));
 
+    let codex = codex.filter(|_| job.task.agent_id == "octopus");
+    let tools = Toolset {
+        workspace: job.workspace_commands,
+        codex: codex.is_some(),
+    };
     let mut remaining = MAX_TOOL_CALLS;
     loop {
         let reply = provider
-            .reply(
-                &job.model,
-                &messages,
-                job.workspace_commands.then_some(remaining),
-            )
+            .reply(&job.model, &messages, tools, remaining)
             .await?;
         if reply.calls.is_empty() {
             let content = reply
@@ -372,15 +409,26 @@ pub async fn execute(
         remaining -= reply.calls.len();
         messages.push(reply.assistant);
         for call in reply.calls {
-            let shell = &call.command;
-            let output = match sandbox
-                .run(store, &job.task.id, &job.task.project_id, shell)
-                .await
-            {
+            let (label, result) = match &call.action {
+                ToolAction::Command(shell) => (
+                    format!("$ {shell}"),
+                    sandbox
+                        .run(store, &job.task.id, &job.task.project_id, shell)
+                        .await,
+                ),
+                ToolAction::Codex(prompt) => (
+                    "Codex".into(),
+                    codex
+                        .context("Codex connector is unavailable")?
+                        .ask(sandbox, job, prompt)
+                        .await,
+                ),
+            };
+            let output = match result {
                 Ok(output) => output,
                 Err(error) => error.to_string(),
             };
-            store.add_tool_output(&job.task.id, &format!("$ {shell}\n{output}"))?;
+            store.add_tool_output(&job.task.id, &format!("{label}\n{output}"))?;
             messages.push(provider.tool_result(&call, output));
         }
     }
@@ -446,7 +494,8 @@ mod tests {
             .reply(
                 "fixture/model",
                 &[json!({"role": "user", "content": "hello"})],
-                None,
+                Toolset::default(),
+                0,
             )
             .await
             .unwrap();
@@ -455,15 +504,31 @@ mod tests {
 
         let mut messages = vec![json!({"role": "user", "content": "workspace"})];
         let reply = provider
-            .reply("fixture/model", &messages, Some(1))
+            .reply(
+                "fixture/model",
+                &messages,
+                Toolset {
+                    workspace: true,
+                    ..Toolset::default()
+                },
+                1,
+            )
             .await
             .unwrap();
         assert_eq!(reply.calls.len(), 1);
-        assert_eq!(reply.calls[0].command, "pwd");
+        assert!(matches!(&reply.calls[0].action, ToolAction::Command(command) if command == "pwd"));
         messages.push(reply.assistant);
         messages.push(provider.tool_result(&reply.calls[0], "sandbox result".into()));
         let reply = provider
-            .reply("fixture/model", &messages, Some(0))
+            .reply(
+                "fixture/model",
+                &messages,
+                Toolset {
+                    workspace: true,
+                    ..Toolset::default()
+                },
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(reply.content.as_deref(), Some("tool result received"));

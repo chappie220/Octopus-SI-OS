@@ -51,6 +51,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS sandboxes(
                 name TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id)
              );
+             CREATE TABLE IF NOT EXISTS telegram_cursor(
+                bot INTEGER PRIMARY KEY, next_update INTEGER NOT NULL, next_part INTEGER NOT NULL
+             );
              INSERT OR IGNORE INTO projects(id, name) VALUES ('home', 'Home');",
         )?;
         let has_provider: bool = db.query_row(
@@ -123,6 +126,7 @@ impl Store {
             tasks,
             provider,
             providers,
+            applications: Vec::new(),
             image,
         })
     }
@@ -214,6 +218,11 @@ impl Store {
     }
 
     pub fn send(&self, id: &str, input: SendMessage) -> Result<Task> {
+        self.try_send(id, &input)?
+            .context("Wait for the current turn to finish")
+    }
+
+    pub fn try_send(&self, id: &str, input: &SendMessage) -> Result<Option<Task>> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         let mut task = find_task(&tx, id)?.context("Conversation does not exist")?;
@@ -229,12 +238,11 @@ impl Store {
                 prior_task == id && prior_text == input.text,
                 "Request ID is already in use"
             );
-            return Ok(task);
+            return Ok(Some(task));
         }
-        ensure!(
-            !task.status.is_busy(),
-            "Wait for the current turn to finish"
-        );
+        if task.status.is_busy() {
+            return Ok(None);
+        }
         tx.execute(
             "INSERT INTO messages(task, role, text, request) VALUES (?1, 'user', ?2, ?3)",
             params![id, input.text, input.id],
@@ -242,7 +250,49 @@ impl Store {
         tx.execute("UPDATE tasks SET status='queued' WHERE id=?1", [id])?;
         tx.commit()?;
         task.status = Status::Queued;
-        Ok(task)
+        Ok(Some(task))
+    }
+
+    pub fn ensure_telegram_chat(&self, id: &str) -> Result<()> {
+        self.db()?.execute(
+            "INSERT OR IGNORE INTO tasks VALUES (?1, 'Telegram', 'home', 'octopus', 'idle', 'chat')",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    pub fn telegram_cursor(&self, bot: i64) -> Result<(i64, u32)> {
+        Ok(self
+            .db()?
+            .query_row(
+                "SELECT next_update, next_part FROM telegram_cursor WHERE bot=?1",
+                [bot],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn advance_telegram(&self, bot: i64, update: i64, part: u32) -> Result<()> {
+        self.db()?.execute(
+            "INSERT INTO telegram_cursor VALUES (?1, ?2, ?3) ON CONFLICT(bot) DO UPDATE
+             SET next_update=excluded.next_update, next_part=excluded.next_part",
+            params![bot, update, part],
+        )?;
+        Ok(())
+    }
+
+    pub fn turn_reply(&self, task: &str, request: &str) -> Result<Option<String>> {
+        let db = self.db()?;
+        Ok(db.query_row(
+            "SELECT reply.text FROM messages AS input JOIN messages AS reply ON reply.task=input.task
+             WHERE input.task=?1 AND input.request=?2 AND reply.seq>input.seq
+             AND reply.role IN ('assistant','error')
+             AND NOT EXISTS (SELECT 1 FROM messages AS later WHERE later.task=input.task
+                AND later.role='user' AND later.seq>input.seq AND later.seq<reply.seq)
+             ORDER BY reply.seq LIMIT 1",
+            params![task, request], |row| row.get(0),
+        ).optional()?)
     }
 
     pub fn conversation(&self, id: &str) -> Result<Option<Conversation>> {

@@ -53,6 +53,8 @@ pub struct Frame {
     pub navigation: bool,
     pub destination: &'static str,
     pub welcome_mark: bool,
+    pub task_canvas: bool,
+    pub task_sidebar: Option<Vec<Control>>,
     pub action: Option<Control>,
     pub body: Vec<Control>,
     pub composer: Option<Vec<Control>>,
@@ -125,12 +127,21 @@ pub fn frame(
             _ => "Tasks",
         },
         welcome_mark: false,
+        task_canvas: matches!(current, Screen::NewTask(_)),
+        task_sidebar: None,
         action: None,
         body: Vec::new(),
         composer: None,
         error: error.into(),
         tail: false,
     };
+    if frame.destination == "Tasks" {
+        let project = match current {
+            Screen::Tasks(project) | Screen::NewTask(project) => project.as_deref(),
+            _ => None,
+        };
+        frame.task_sidebar = workspace.map(|workspace| tasks_panel(workspace, project, busy));
+    }
     match current {
         Screen::Connect => {
             frame.welcome_mark = true;
@@ -243,37 +254,7 @@ pub fn frame(
                         frame.heading = found.name.clone();
                     }
                 }
-                frame.body.push(button("All tasks", "open:Tasks", !busy));
-                frame.body.push(section("Projects", "new_project", !busy));
-                for project in &workspace.projects {
-                    frame.body.push(button(
-                        &project.name,
-                        &format!("project:{}", project.id),
-                        !busy,
-                    ));
-                }
-                frame.body.push(section("Agents", "new_agent", !busy));
-                for agent in &workspace.agents {
-                    frame.body.push(button(&agent.name, "open:Agents", !busy));
-                }
-                frame.body.push(section("Tasks", "new_task", !busy));
-                let mut tasks = workspace
-                    .tasks
-                    .iter()
-                    .filter(|task| {
-                        task.id != "home"
-                            && project.as_ref().is_none_or(|id| *id == task.project_id)
-                    })
-                    .peekable();
-                if tasks.peek().is_none() {
-                    frame.body.push(note("No Tasks yet", true));
-                }
-                for task in tasks {
-                    frame
-                        .body
-                        .push(button(&task.title, &format!("task:{}", task.id), !busy));
-                    frame.body.push(note(task.status.label(), true));
-                }
+                frame.body = tasks_panel(workspace, project.as_deref(), busy);
             }
         }
         Screen::Applications => {
@@ -292,6 +273,10 @@ pub fn frame(
                     if workspace.provider.as_deref() == Some(provider.label()) {
                         frame.body.push(note("Home provider", true));
                     }
+                }
+                for app in &workspace.applications {
+                    frame.body.push(note(&app.name, false));
+                    frame.body.push(note(&app.detail, true));
                 }
             }
         }
@@ -378,6 +363,38 @@ pub fn frame(
         }
     }
     frame
+}
+
+fn tasks_panel(workspace: &Overview, project: Option<&str>, busy: bool) -> Vec<Control> {
+    let mut rows = vec![
+        button("All tasks", "task_canvas", !busy),
+        section("Projects", "new_project", !busy),
+    ];
+    for item in &workspace.projects {
+        rows.push(button(
+            &item.name,
+            &format!("task_project:{}", item.id),
+            !busy,
+        ));
+    }
+    rows.push(section("Agents", "new_agent", !busy));
+    for agent in &workspace.agents {
+        rows.push(button(&agent.name, "open:Agents", !busy));
+    }
+    rows.push(section("Tasks", "new_task", !busy));
+    let mut tasks = workspace
+        .tasks
+        .iter()
+        .filter(|task| task.id != "home" && project.is_none_or(|id| id == task.project_id))
+        .peekable();
+    if tasks.peek().is_none() {
+        rows.push(note("No Tasks yet", true));
+    }
+    for task in tasks {
+        rows.push(button(&task.title, &format!("task:{}", task.id), !busy));
+        rows.push(note(task.status.label(), true));
+    }
+    rows
 }
 
 fn section(label: &str, event: &str, enabled: bool) -> Control {

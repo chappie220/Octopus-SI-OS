@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod codex;
 mod model;
 mod sandbox;
 mod store;
+mod telegram;
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::net::Ipv4Addr;
@@ -20,7 +22,8 @@ use axum::{
     routing::{get, post},
 };
 use octopus_protocol::{
-    API, ApiError, CreateAgent, CreateProject, CreateTask, MESSAGE_BYTES, SendMessage, valid_token,
+    API, ApiError, Application, CreateAgent, CreateProject, CreateTask, MESSAGE_BYTES, SendMessage,
+    valid_token,
 };
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -35,6 +38,8 @@ struct StateData {
     store: Arc<Store>,
     queued: Arc<Notify>,
     providers: Arc<Providers>,
+    codex: Option<Arc<codex::Codex>>,
+    applications: Vec<Application>,
     token_hash: [u8; 32],
 }
 
@@ -42,6 +47,9 @@ struct StateData {
 async fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         None | Some("serve") => serve().await,
+        Some("mcp") => codex::mcp(),
+        Some("codex-hook") => codex::receive_hook(),
+        Some("codex-hooks") => codex::hook_config(),
         Some("doctor") => {
             Sandbox::check().await?;
             println!("Rootless Podman with crun is ready. Sandbox image: {IMAGE}");
@@ -53,7 +61,7 @@ async fn main() -> Result<()> {
         }
         Some("--help" | "-h") => {
             println!(
-                "octopus [serve | doctor]\n\nSet OCTOPUS_TOKEN to a 64-character hexadecimal token.\nOCTOPUS_DATA selects the data directory. OCTOPUS_PORT defaults to 4180."
+                "octopus [serve | doctor | codex-hooks | codex-hook | mcp]\n\nSet OCTOPUS_TOKEN to a 64-character hexadecimal token.\nOCTOPUS_DATA selects the data directory. OCTOPUS_PORT defaults to 4180."
             );
             Ok(())
         }
@@ -89,6 +97,13 @@ async fn serve() -> Result<()> {
         providers.default,
     )?);
     let sandbox = Sandbox::open(&data)?;
+    let codex = codex::Codex::from_env(&data)?.map(Arc::new);
+    let telegram = telegram::Telegram::from_env()?;
+    let applications = codex
+        .iter()
+        .map(|connector| connector.application())
+        .chain(telegram.iter().map(telegram::Telegram::application))
+        .collect();
     if let Err(error) = sandbox.recover(&store).await {
         eprintln!("Sandbox recovery: {error:#}");
     }
@@ -97,6 +112,8 @@ async fn serve() -> Result<()> {
         store,
         queued: Arc::new(Notify::new()),
         providers,
+        codex,
+        applications,
         token_hash,
     };
     let api = Router::new()
@@ -113,6 +130,8 @@ async fn serve() -> Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     println!("Octopus listening at http://{}", listener.local_addr()?);
     let (stop, stopped) = watch::channel(false);
+    let telegram =
+        telegram.map(|bot| tokio::spawn(bot.run(state.store.clone(), state.queued.clone())));
     let worker = tokio::spawn(run_queue(state, sandbox, stopped));
     let mut worker = worker;
     let server =
@@ -128,6 +147,9 @@ async fn serve() -> Result<()> {
     tokio::select! {
         result = server => {
             let _ = stop.send(true);
+            if let Some(telegram) = telegram {
+                telegram.abort();
+            }
             result?;
             worker.await??;
         }
@@ -147,7 +169,7 @@ async fn run_queue(
         }
         if let Some(job) = state.store.claim()? {
             let result = tokio::select! {
-                result = model::execute(&job, &state.providers, &sandbox, &state.store) => result,
+                result = model::execute(&job, &state.providers, &sandbox, &state.store, state.codex.as_deref()) => result,
                 _ = stop.changed() => {
                     if let Err(error) = sandbox.recover(&state.store).await {
                         eprintln!("Sandbox shutdown: {error:#}");
@@ -227,7 +249,11 @@ async fn overview(State(state): State<StateData>) -> Response {
     respond(
         state
             .store
-            .overview(provider, state.providers.available(), IMAGE.into()),
+            .overview(provider, state.providers.available(), IMAGE.into())
+            .map(|mut overview| {
+                overview.applications = state.applications;
+                overview
+            }),
         StatusCode::INTERNAL_SERVER_ERROR,
     )
 }

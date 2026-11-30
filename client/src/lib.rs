@@ -168,13 +168,14 @@ impl App {
             "open:Projects" => self.go(Screen::Projects),
             "open:Agents" => self.go(Screen::Agents),
             "open:Tasks" => self.go(Screen::Tasks(None)),
+            "task_canvas" => self.go(Screen::NewTask(None)),
             "open:Applications" => self.go(Screen::Applications),
             "open:Drivers" => self.go(Screen::Drivers),
             "new_project" => self.go(Screen::NewProject),
             "new_agent" => self.go(Screen::NewAgent),
             "new_task" => {
                 let project = match &self.screen {
-                    Screen::Tasks(id) => id.clone(),
+                    Screen::Tasks(id) | Screen::NewTask(id) => id.clone(),
                     _ => None,
                 };
                 self.go(Screen::NewTask(project));
@@ -221,6 +222,9 @@ impl App {
             event if event.starts_with("task:") => self.go(Screen::Task(event[5..].into())),
             event if event.starts_with("project:") => {
                 self.go(Screen::Tasks(Some(event[8..].into())))
+            }
+            event if event.starts_with("task_project:") => {
+                self.go(Screen::NewTask(Some(event[13..].into())))
             }
             _ => {}
         }

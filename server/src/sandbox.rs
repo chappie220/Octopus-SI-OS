@@ -83,12 +83,7 @@ impl Sandbox {
     ) -> Result<String> {
         Self::check().await?;
         self.recover(store).await?;
-        let workspace = self.workspaces.join(project);
-        std::fs::create_dir_all(&workspace)?;
-        ensure!(
-            workspace.canonicalize()? == workspace,
-            "Project workspace must be a real directory"
-        );
+        let workspace = self.workspace(project)?;
         let source = workspace
             .to_str()
             .context("Project workspace path must be UTF-8")?;
@@ -147,6 +142,16 @@ impl Sandbox {
                 output.text()
             },
         )
+    }
+
+    pub fn workspace(&self, project: &str) -> Result<PathBuf> {
+        let path = self.workspaces.join(project);
+        std::fs::create_dir_all(&path)?;
+        ensure!(
+            path.canonicalize()? == path,
+            "Project workspace must be a real directory"
+        );
+        Ok(path)
     }
 
     async fn remove(&self, name: &str) -> Result<()> {
