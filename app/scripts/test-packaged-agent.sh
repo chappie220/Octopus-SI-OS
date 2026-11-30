@@ -7,6 +7,10 @@ node -e 'require.resolve("ws", { paths: ["./app"] })'
 node -e 'require("./app/cli/transcript.cjs")'
 app/build/cli/runtime/bin/octopus-linux-process-authority --version
 runtime="$PWD/app/build/cli/runtime"
+legacy="$runtime/local-packages/registry/interface/world_provider_codex/packages/octopus-provider-codex"
+test -x "$legacy/life-bin/octopus-provider-opencodex-life"
+test -x "$legacy/opencodex-bridge/bin/octopus-opencodex-bridge"
+test -r "$runtime/bin/codex-cli-receipt.json"
 OCTOPUS_INSTALLATION_ROOT="$runtime" \
     "$runtime/local-packages/registry/interface/world_provider_openrouter/packages/bin/octopus-world-provider-openai-compatible-life" --probe-pi-runner
 
@@ -48,7 +52,7 @@ while [ "$attempt" -lt 120 ] && kill -0 "$agent_pid" 2>/dev/null; do
     if grep -Fq '"url":"http://127.0.0.1:4180"' "$OCTOPUS_HOME/serve.log" &&
         curl -fsS --max-time 3 http://127.0.0.1:4180/ -o "$OCTOPUS_HOME/index.html" &&
         grep -iq '<html' "$OCTOPUS_HOME/index.html"; then
-        printf '%s\n' 'Packaged Agent reached ready and served the WebUI.'
+        printf '%s\n' 'Packaged Agent served the WebUI as the service account.'
         exit 0
     fi
     attempt=$((attempt + 1))

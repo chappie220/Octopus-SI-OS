@@ -130,7 +130,7 @@ pub fn prepare_room(
         policy.add_path(root, FileAccess::Execute, false)?;
     }
     policy.deduplicate_files();
-    prepared(policy, executable, args)
+    prepared(policy, executable, args, BTreeMap::new())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -208,8 +208,35 @@ pub(super) fn prepare(
     args: &[OsString],
     _cwd: &Path,
 ) -> Result<PreparedProcess, String> {
-    let policy = project(authority, &executable)?;
-    prepared(policy, executable, args)
+    let environment = loader_environment();
+    let policy = project_for_launch(authority, &executable, &environment)?;
+    prepared(policy, executable, args, environment)
+}
+
+pub(super) fn loader_environment() -> BTreeMap<OsString, OsString> {
+    std::env::var_os("LD_LIBRARY_PATH")
+        .filter(|paths| !paths.is_empty())
+        .map(|paths| BTreeMap::from([(OsString::from("LD_LIBRARY_PATH"), paths)]))
+        .unwrap_or_default()
+}
+
+fn project_for_launch(
+    authority: &ProcessAuthority,
+    executable: &Path,
+    environment: &BTreeMap<OsString, OsString>,
+) -> Result<LinuxProcessPolicy, String> {
+    let mut policy = project(authority, executable)?;
+    if let Some(paths) = environment.get(OsStr::new("LD_LIBRARY_PATH")) {
+        // Pair the host loader's environment with the exact paths used in the AppArmor profile.
+        for path in std::env::split_paths(paths) {
+            if !path.is_absolute() {
+                return Err("LD_LIBRARY_PATH entries must be absolute directories".into());
+            }
+            policy.add_path(normalize_existing_directory(&path)?, FileAccess::Map, false)?;
+        }
+        policy.deduplicate_files();
+    }
+    Ok(policy)
 }
 
 fn project(authority: &ProcessAuthority, executable: &Path) -> Result<LinuxProcessPolicy, String> {
@@ -240,9 +267,6 @@ fn project(authority: &ProcessAuthority, executable: &Path) -> Result<LinuxProce
     pending.insert(executable.to_path_buf());
     for path in runtime_executables(pending)? {
         policy.add_path(path, FileAccess::Execute, true)?;
-    }
-    for path in &authority.library_dirs {
-        policy.add_path(path.clone(), FileAccess::Map, false)?;
     }
     for path in ["/lib", "/lib64", "/usr/lib", "/usr/lib64"] {
         policy.add_system_path(path, FileAccess::Map)?;
@@ -345,13 +369,14 @@ fn prepared(
     policy: LinuxProcessPolicy,
     executable: PathBuf,
     args: &[OsString],
+    environment: BTreeMap<OsString, OsString>,
 ) -> Result<PreparedProcess, String> {
     let lease = crate::linux_process::LinuxLease::prepare(&policy)?;
     Ok(PreparedProcess {
         program: executable.clone(),
         args: args.to_vec(),
         executable,
-        environment: BTreeMap::new(),
+        environment,
         sandbox_profile: None,
         linux_lease: Some(std::sync::Arc::new(lease)),
     })
@@ -1259,7 +1284,6 @@ mod tests {
             writable_raw_exact: BTreeSet::new(),
             executable_exact: BTreeSet::from([executable.clone()]),
             executable_links: BTreeSet::new(),
-            library_dirs: BTreeSet::new(),
             allow_network: false,
             allow_local_ipc: false,
             allow_application_launch: false,
@@ -1326,10 +1350,12 @@ mod tests {
             [], [], [], [], [], [executable.clone()],
             false, false, false, false, false,
             octopus_descriptors::ProcessSandboxMode::Enforced,
-        ).unwrap()
-            .with_library_search_path(&std::env::join_paths([&first, &second]).unwrap())
-            .unwrap();
-        let policy = project(&authority, &executable).unwrap();
+        ).unwrap();
+        let environment = BTreeMap::from([(
+            OsString::from("LD_LIBRARY_PATH"),
+            std::env::join_paths([&first, &second]).unwrap(),
+        )]);
+        let policy = project_for_launch(&authority, &executable, &environment).unwrap();
         for path in [first, second].map(|path| path.canonicalize().unwrap()) {
             let rules = policy.files.iter().filter(|rule| match &rule.selector {
                 FileSelector::Tree { path: root } => root == &path,

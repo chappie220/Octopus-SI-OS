@@ -3347,12 +3347,6 @@ fn spawn_process_command_life(
             std::iter::empty(),
             readable_exact,
         )?;
-        #[cfg(target_os = "linux")]
-        if command_config.inherit_env.contains("LD_LIBRARY_PATH")
-            && let Some(paths) = std::env::var_os("LD_LIBRARY_PATH")
-        {
-            resolved.authority = resolved.authority.with_library_search_path(&paths)?;
-        }
         if !writable_raw_exact.is_empty() {
             resolved.authority = resolved.authority.with_writable_raw_exact(writable_raw_exact)?;
         }
@@ -3410,6 +3404,10 @@ fn spawn_process_command_life(
         prepared.args.clear();
         prepared.args.shrink_to_fit();
         let prepared_environment = std::mem::take(&mut prepared.environment);
+        #[cfg(target_os = "linux")]
+        if prepared_environment.contains_key(std::ffi::OsStr::new("LD_LIBRARY_PATH")) {
+            environment.remove("LD_LIBRARY_PATH");
+        }
         let child_ownership = crate::InterfaceLifeOwnership::try_acquire_life(
             ctx.var_dir.parent().ok_or("interface life has no private root")?, &ctx.interface,
         )?.ok_or("interface process lost its lifetime ownership before spawn")?;

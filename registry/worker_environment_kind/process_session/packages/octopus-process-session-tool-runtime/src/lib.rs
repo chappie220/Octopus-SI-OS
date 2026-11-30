@@ -2544,6 +2544,14 @@ impl ToolProcessClient {
         #[cfg(unix)]
         command.process_group(0);
         configure_tool_process_owner_lease(&mut command, &owner_lease);
+        #[cfg(target_os = "linux")]
+        let environment = {
+            let mut environment = environment;
+            if prepared.environment.contains_key(std::ffi::OsStr::new("LD_LIBRARY_PATH")) {
+                environment.remove("LD_LIBRARY_PATH");
+            }
+            environment
+        };
         command
             .env_clear()
             .envs(prepared.environment)

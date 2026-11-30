@@ -27,6 +27,9 @@ function createRuntimePackager({ repoRoot, appRoot, outputRoot, platform = proce
       managedCodexDistribution.copyInstallation(sharedBin, destination);
       roots.push(destination);
     }
+    for (const root of roots) {
+      fs.chmodSync(path.join(root, managedCodexDistribution.RECEIPT), 0o644);
+    }
     return roots;
   }
 
@@ -35,20 +38,19 @@ function createRuntimePackager({ repoRoot, appRoot, outputRoot, platform = proce
     const destination = path.join(bundledAppRoot, "pi");
     fs.mkdirSync(destination, { recursive: true });
     for (const name of ["package.json", "package-lock.json", "turn.mjs"]) {
-      copyFile(path.join(source, name), path.join(destination, name));
+      const staged = path.join(destination, name);
+      copyFile(path.join(source, name), staged);
+      fs.chmodSync(staged, 0o644);
     }
     run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], destination);
     run(process.execPath, [path.join(destination, "turn.mjs"), "--doctor"], destination);
   }
 
-  function copyRegistrySurface(source, destination, { openCodex = true } = {}) {
+  function copyRegistrySurface(source, destination) {
     copyTree(source, destination, {
       recursive: true,
       verbatimSymlinks: true,
-      filter: candidate => registryCopyFilter(candidate)
-        && (openCodex || !candidate.split(path.sep).includes("opencodex-bridge")
-          && path.basename(candidate) !== openCodexLifeBinary
-          && candidate !== path.join(openCodexOwnerRoot, "build-receipt.json")),
+      filter: registryCopyFilter,
     });
   }
 
@@ -457,7 +459,7 @@ function createRuntimePackager({ repoRoot, appRoot, outputRoot, platform = proce
     return transform(value, keys);
   }
 
-  function validateBundledLayout(registries, binaries, ownerExecutables, { openCodex = true } = {}) {
+  function validateBundledLayout(registries, binaries, ownerExecutables) {
     for (const directory of ["public", "target"]) {
       if (fs.existsSync(path.join(bundledAppRoot, directory))) {
         throw new Error(`packaged application contains development directory '${directory}'`);
@@ -477,7 +479,7 @@ function createRuntimePackager({ repoRoot, appRoot, outputRoot, platform = proce
         "packages",
         "octopus-provider-codex",
       );
-      if (openCodex && fs.existsSync(ownerRoot)) validateOpenCodexOwnerAssets(ownerRoot);
+      if (fs.existsSync(ownerRoot)) validateOpenCodexOwnerAssets(ownerRoot);
     }
     for (const binary of binaries) {
       const file = path.join(bundledAppRoot, "bin", binary);
@@ -494,12 +496,12 @@ function createRuntimePackager({ repoRoot, appRoot, outputRoot, platform = proce
     }
   }
 
-  function captureProviderSigningInputs(registries, { openCodex = true } = {}) {
+  function captureProviderSigningInputs(registries) {
     const records = [];
     for (const registry of registries) {
       const provider = path.join(registry, "interface", "world_provider_codex", "packages", "octopus-provider-codex");
       if (!fs.existsSync(provider)) continue;
-      for (const owner of openCodex ? [provider, path.join(provider, "intake"), path.join(provider, "opencodex-bridge")] : [path.join(provider, "intake")]) {
+      for (const owner of [provider, path.join(provider, "intake"), path.join(provider, "opencodex-bridge")]) {
         const receiptPath = path.join(owner, "build-receipt.json");
         const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
         const executable = path.join(owner, receipt.executable);

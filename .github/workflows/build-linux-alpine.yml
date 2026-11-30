@@ -84,12 +84,16 @@ jobs:
           readelf -l "$runtime/bin/octopus" | grep -q 'ld-musl-'
           readelf -l "$runtime/bin/octopus-linux-process-authority" | grep -q 'ld-musl-'
           readelf -l "$life" | grep -q 'ld-musl-'
+          legacy="$runtime/local-packages/registry/interface/world_provider_codex/packages/octopus-provider-codex"
+          readelf -l "$legacy/life-bin/octopus-provider-opencodex-life" | grep -q 'ld-musl-'
+          readelf -l "$legacy/opencodex-bridge/bin/octopus-opencodex-bridge" | grep -q 'ld-musl-'
           cat "$runtime/runtime-build-receipt.json"
 
           npm prune --prefix app --omit=dev --ignore-scripts
           node -e 'require.resolve("ws", { paths: ["./app"] })'
           archive="/ci/octopus-agent-$TARGET_TRIPLE.tar.gz"
           stage=$(mktemp -d)
+          chmod 0755 "$stage"
           git archive HEAD LICENSE octopus app/cli app/electron app/native app/package.json app/distribution app/schemas \
             app/src/components/chat/toolActivityPresentationCatalog.json registry schemas | tar -xf - -C "$stage"
           mkdir -p "$stage/app/build/cli"
@@ -151,8 +155,9 @@ jobs:
             -v "$GITHUB_WORKSPACE/app/scripts/test-packaged-agent.sh:/tmp/test-packaged-agent.sh:ro" \
             node:24-alpine sh -euxc '
               apk add --no-cache alsa-lib bash curl fish libgcc libstdc++ openssl python3 sqlite-libs
-              install -d -o node -g node /tmp/octopus-agent
-              su -s /bin/sh node -c "cd /tmp/octopus-agent && tar -xzf /tmp/agent.tar.gz && sh /tmp/test-packaged-agent.sh"
+              install -d -m 0755 /tmp/octopus-agent
+              tar -xzf /tmp/agent.tar.gz -C /tmp/octopus-agent
+              su -s /bin/sh node -c "cd /tmp/octopus-agent && sh /tmp/test-packaged-agent.sh"
             '
           {
             echo "### Verified Alpine Agent package ($TARGET_TRIPLE)"

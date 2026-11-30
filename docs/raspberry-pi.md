@@ -95,12 +95,18 @@ a separately installed runtime, pass its `--bundle` path. Run
 the bundled SDK can load.
 
 For an existing Pi Home, stop the service, repair the Pi / OpenRouter
-Application and rerun `octopus migrate-pi` to refresh the copied provider
-life settings. Keep the existing history boundary and Home path.
+and Operator Chat Applications and rerun `octopus migrate-pi` to refresh
+the copied provider life settings. If the Home also has the legacy Codex
+Application, repair `world_provider_codex` from the new bundle. Keep the
+existing history boundary and Home path.
 
-If the service uses a Node.js installation unpacked outside system paths,
-set `LD_LIBRARY_PATH` to its colon-separated absolute library directories
-and `NODE_ICU_DATA` to its ICU data directory in the service environment.
+If the release uses shared libraries outside system paths, set
+`LD_LIBRARY_PATH` in the service environment to their colon-separated absolute
+directories. Update these paths together with the release path on upgrades.
+The Linux runtime passes the search path to native interface processes and
+allows AppArmor read and memory mapping for those libraries. If the deployment
+uses a relocated Node.js installation, also set `NODE_ICU_DATA` to its ICU data
+directory in the service environment.
 Use the packaged life executable to check the same Node launch used by a
 chat turn:
 
@@ -109,6 +115,22 @@ runtime="$PWD/app/build/cli/runtime"
 OCTOPUS_INSTALLATION_ROOT="$runtime" \
   "$runtime/local-packages/registry/interface/world_provider_openrouter/packages/bin/octopus-world-provider-openai-compatible-life" --probe-pi-runner
 ```
+
+After restarting the service, run these checks as the service account. Set
+`OCTOPUS_HOME` to the running Home and `OCTOPUS_AGENT_ID` to an existing Pi /
+OpenRouter Agent.
+
+```sh
+./octopus --home "$OCTOPUS_HOME" status --json
+test -S "$OCTOPUS_HOME/app-server-control/4e74801aa14d6986855d5743.sock"
+./octopus --home "$OCTOPUS_HOME" exec --agent "$OCTOPUS_AGENT_ID" '只回一个字：好'
+```
+
+Check that `runtimeReady`, `clientReady`, and `ready` are all `true`, the
+socket check exits successfully, and `exec` returns `好`. For a Home with
+one Telegram connector, `ps -o pid,args | grep '[t]elegram_life.py'` should
+show one worker. Send the same prompt to the configured bot to verify it
+receives messages and returns a reply.
 
 ### Load approved Pi resources
 
