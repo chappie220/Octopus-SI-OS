@@ -56,10 +56,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --locked --release -p octopus-windows
+      - run: Copy-Item windows/assets/OFL-NotoSansCJK.txt target/release/
       - uses: actions/upload-artifact@v4
         with:
           name: octopus-windows-x64
-          path: target/release/Octopus.exe
+          path: |
+            target/release/Octopus.exe
+            target/release/OFL-NotoSansCJK.txt
           if-no-files-found: error
 
   android:

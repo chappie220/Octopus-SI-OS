@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -5,7 +6,7 @@ use eframe::egui::{
     self, Align, Button, Color32, Context, CornerRadius, Frame as Panel, Layout, Margin, RichText,
     Sense, Stroke, TextEdit, pos2, vec2,
 };
-use octopus_client::{App, Completion, Control, Fields, Frame, Screen};
+use octopus_client::{App, Completion, Control, Fields, Frame, Language, Screen};
 use octopus_protocol::{Overview, Status};
 
 const CHROME: Color32 = Color32::from_rgb(237, 237, 237);
@@ -42,6 +43,8 @@ pub fn open() -> eframe::Result<()> {
 struct Desktop {
     app: App,
     frame: Frame,
+    language: Language,
+    language_setting: &'static str,
     fields: Fields,
     tx: Sender<Completion>,
     rx: Receiver<Completion>,
@@ -55,7 +58,15 @@ struct Desktop {
 impl Desktop {
     fn new(ctx: &Context) -> Self {
         set_style(ctx);
-        let app = App::default();
+        let mut app = App::default();
+        let language_setting = language_path().and_then(|path| std::fs::read_to_string(path).ok());
+        let language_setting = match language_setting.as_deref().map(str::trim) {
+            Some("en") => "en",
+            Some("zh-CN") => "zh-CN",
+            _ => "system",
+        };
+        let language = resolve_language(language_setting);
+        app.set_language(language);
         let frame = app.frame();
         let (tx, rx) = channel();
         let logo = eframe::icon_data::from_png_bytes(LOGO).ok().map(|image| {
@@ -71,6 +82,8 @@ impl Desktop {
         Self {
             app,
             frame,
+            language,
+            language_setting,
             fields: Fields::new(),
             tx,
             rx,
@@ -132,6 +145,8 @@ impl eframe::App for Desktop {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.process_replies(ctx);
         let mut event = None;
+        let language = self.language;
+        let mut setting = self.language_setting;
         let screen = self.app.screen();
         let workspace = self.app.workspace();
         let active_tasks = matches!(
@@ -154,18 +169,40 @@ impl eframe::App for Desktop {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     if self.frame.navigation {
-                        if icon_button(ui, Icon::Back, false, "Back").clicked() {
+                        if icon_button(ui, Icon::Back, false, language.text("Back")).clicked() {
                             event = Some("back".into());
                         }
                         if active_tasks
-                            && icon_button(ui, Icon::Sidebar, self.sidebar, "Toggle task sidebar")
-                                .clicked()
+                            && icon_button(
+                                ui,
+                                Icon::Sidebar,
+                                self.sidebar,
+                                language.text("Toggle task sidebar"),
+                            )
+                            .clicked()
                         {
                             self.sidebar = !self.sidebar;
                         }
                         ui.separator();
                     }
                     ui.label(RichText::new(&self.frame.heading).size(15.0).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let options = [
+                            ("system", language.text("System language")),
+                            ("en", "English"),
+                            ("zh-CN", "简体中文"),
+                        ];
+                        let label = options.iter().find(|(key, _)| *key == setting).unwrap().1;
+                        egui::ComboBox::from_id_salt("language")
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for (key, label) in options {
+                                    ui.selectable_value(&mut setting, key, label);
+                                }
+                            })
+                            .response
+                            .on_hover_text(language.text("Language"));
+                    });
                 });
             });
 
@@ -190,12 +227,14 @@ impl eframe::App for Desktop {
                         ),
                         (Icon::Drivers, "Drivers", matches!(screen, Screen::Drivers)),
                     ] {
-                        if icon_button(ui, icon, selected, label).clicked() {
+                        if icon_button(ui, icon, selected, language.text(label)).clicked() {
                             event = Some(format!("open:{label}"));
                         }
                     }
                     ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                        if icon_button(ui, Icon::Disconnect, false, "Disconnect").clicked() {
+                        if icon_button(ui, Icon::Disconnect, false, language.text("Disconnect"))
+                            .clicked()
+                        {
                             event = Some("disconnect".into());
                         }
                     });
@@ -212,7 +251,9 @@ impl eframe::App for Desktop {
                         )
                         .default_width(215.0)
                         .width_range(175.0..=300.0)
-                        .show(ctx, |ui| draw_sidebar(ui, workspace, screen, &mut event));
+                        .show(ctx, |ui| {
+                            draw_sidebar(ui, workspace, screen, language, &mut event)
+                        });
                 }
             }
         }
@@ -242,10 +283,24 @@ impl eframe::App for Desktop {
                     screen,
                     &mut self.fields,
                     self.logo.as_ref(),
+                    language,
                     &mut event,
                 );
             });
 
+        if setting != self.language_setting {
+            self.language_setting = setting;
+            self.language = resolve_language(setting);
+            self.app.set_language(self.language);
+            self.frame = self.app.frame();
+            if let Some(path) = language_path()
+                && let Some(directory) = path.parent()
+                && std::fs::create_dir_all(directory).is_ok()
+            {
+                let _ = std::fs::write(path, setting);
+            }
+            ctx.request_repaint();
+        }
         if let Some(event) = event {
             self.dispatch(ctx, &event);
         } else if self.frame.navigation && self.in_flight.is_none() {
@@ -258,6 +313,21 @@ impl eframe::App for Desktop {
                     .max(Duration::from_millis(20)),
             );
         }
+    }
+}
+
+fn language_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|root| PathBuf::from(root).join("Octopus").join("language"))
+}
+
+fn resolve_language(setting: &str) -> Language {
+    if setting == "system" {
+        sys_locale::get_locale()
+            .as_deref()
+            .map_or(Language::English, Language::from_tag)
+    } else {
+        Language::from_tag(setting)
     }
 }
 
@@ -279,6 +349,7 @@ fn draw_sidebar(
     ui: &mut egui::Ui,
     workspace: &Overview,
     screen: &Screen,
+    language: Language,
     event: &mut Option<String>,
 ) {
     let project_filter = match screen {
@@ -286,7 +357,11 @@ fn draw_sidebar(
         _ => None,
     };
     if ui
-        .add(Button::new("All tasks").fill(ACTIVE).corner_radius(12))
+        .add(
+            Button::new(language.text("All tasks"))
+                .fill(ACTIVE)
+                .corner_radius(12),
+        )
         .clicked()
     {
         *event = Some("open:Tasks".into());
@@ -295,7 +370,13 @@ fn draw_sidebar(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            section(ui, "Projects", "new_project", event);
+            section(
+                ui,
+                language.text("Projects"),
+                language.text("Add Project"),
+                "new_project",
+                event,
+            );
             for project in &workspace.projects {
                 if sidebar_row(
                     ui,
@@ -309,7 +390,13 @@ fn draw_sidebar(
             }
 
             ui.add_space(14.0);
-            section(ui, "Agents", "new_agent", event);
+            section(
+                ui,
+                language.text("Agents"),
+                language.text("Add Agent"),
+                "new_agent",
+                event,
+            );
             for agent in &workspace.agents {
                 if sidebar_row(
                     ui,
@@ -323,7 +410,13 @@ fn draw_sidebar(
             }
 
             ui.add_space(14.0);
-            section(ui, "Tasks", "new_task", event);
+            section(
+                ui,
+                language.text("Tasks"),
+                language.text("Add Task"),
+                "new_task",
+                event,
+            );
             for task in workspace.tasks.iter().filter(|task| {
                 task.id != "home" && project_filter.is_none_or(|project| project == task.project_id)
             }) {
@@ -341,18 +434,11 @@ fn draw_sidebar(
         });
 }
 
-fn section(ui: &mut egui::Ui, label: &str, add: &str, event: &mut Option<String>) {
+fn section(ui: &mut egui::Ui, label: &str, add_label: &str, add: &str, event: &mut Option<String>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).color(MUTED).size(13.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icon_button(
-                ui,
-                Icon::Add,
-                false,
-                &format!("Add {}", label.trim_end_matches('s')),
-            )
-            .clicked()
-            {
+            if icon_button(ui, Icon::Add, false, add_label).clicked() {
                 *event = Some(add.into());
             }
         });
@@ -416,10 +502,16 @@ fn set_style(ctx: &Context) {
     style.spacing.item_spacing = vec2(8.0, 7.0);
     ctx.set_style(style);
 
+    let mut fonts = egui::FontDefinitions::default();
     if let Some(root) = std::env::var_os("WINDIR") {
-        let path = std::path::PathBuf::from(root).join("Fonts");
-        let mut fonts = egui::FontDefinitions::default();
-        for name in ["segoeui.ttf", "msyh.ttc", "simhei.ttf"] {
+        let path = PathBuf::from(root).join("Fonts");
+        for name in [
+            "segoeui.ttf",
+            "msyh.ttc",
+            "simhei.ttf",
+            "simsun.ttc",
+            "Deng.ttf",
+        ] {
             if let Ok(bytes) = std::fs::read(path.join(name)) {
                 fonts
                     .font_data
@@ -441,8 +533,20 @@ fn set_style(ctx: &Context) {
                 }
             }
         }
-        ctx.set_fonts(fonts);
     }
+    const CHINESE_FONT: &str = "Noto Sans CJK SC";
+    fonts.font_data.insert(
+        CHINESE_FONT.into(),
+        egui::FontData::from_static(include_bytes!("../assets/NotoSansCJKsc-common.otf")).into(),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push(CHINESE_FONT.into());
+    }
+    ctx.set_fonts(fonts);
 }
 
 fn draw_content(
@@ -451,6 +555,7 @@ fn draw_content(
     screen: &Screen,
     fields: &mut Fields,
     logo: Option<&egui::TextureHandle>,
+    language: Language,
     event: &mut Option<String>,
 ) {
     let messages = frame
@@ -472,16 +577,20 @@ fn draw_content(
                 .show(ui, |ui| {
                     centered_width(ui, 690.0, |ui| {
                         for item in &frame.body {
-                            draw_control(ui, item, fields, event);
+                            draw_control(ui, item, fields, language, event);
                         }
                     });
                 });
             ui.add_space(8.0);
-            centered_width(ui, 690.0, |ui| draw_composer(ui, composer, fields, event));
+            centered_width(ui, 690.0, |ui| {
+                draw_composer(ui, composer, fields, language, event)
+            });
         } else {
             ui.add_space((ui.available_height() * 0.33 - 55.0).max(10.0));
-            welcome(ui, logo, "How can I help?");
-            centered_width(ui, 540.0, |ui| draw_composer(ui, composer, fields, event));
+            welcome(ui, logo, note_text(frame));
+            centered_width(ui, 540.0, |ui| {
+                draw_composer(ui, composer, fields, language, event)
+            });
         }
         return;
     }
@@ -490,22 +599,24 @@ fn draw_content(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if matches!(screen, Screen::Connect | Screen::NewTask(_)) {
-                let title = if *screen == Screen::Connect {
-                    "Connect to Octopus"
-                } else {
-                    "What should Octopus work on?"
-                };
                 ui.add_space((ui.available_height().min(600.0) * 0.20).max(12.0));
-                welcome(ui, logo, title);
+                welcome(ui, logo, note_text(frame));
             } else {
                 ui.add_space(19.0);
             }
             centered_width(ui, 540.0, |ui| {
                 for item in frame.body.iter().skip(usize::from(frame.welcome_mark)) {
-                    draw_control(ui, item, fields, event);
+                    draw_control(ui, item, fields, language, event);
                 }
             });
         });
+}
+
+fn note_text(frame: &Frame) -> &str {
+    match frame.body.first() {
+        Some(Control::Note { text, .. }) => text,
+        _ => &frame.heading,
+    }
 }
 
 fn centered_width(ui: &mut egui::Ui, max_width: f32, draw: impl FnOnce(&mut egui::Ui)) {
@@ -534,6 +645,7 @@ fn draw_composer(
     ui: &mut egui::Ui,
     composer: &[Control],
     fields: &mut Fields,
+    language: Language,
     event: &mut Option<String>,
 ) {
     Panel::NONE
@@ -545,7 +657,7 @@ fn draw_composer(
             let message_id = ui.id().with("message");
             for item in composer {
                 if matches!(item, Control::Input { .. }) {
-                    draw_control(ui, item, fields, event);
+                    draw_control(ui, item, fields, language, event);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -568,7 +680,7 @@ fn draw_composer(
                                 .min_size(vec2(33.0, 33.0));
                         let response = ui
                             .add_enabled(ready, button)
-                            .on_hover_text("Send message (Ctrl+Enter)");
+                            .on_hover_text(language.text("Send message (Ctrl+Enter)"));
                         if *enabled {
                             paint_icon(
                                 ui.painter(),
@@ -596,13 +708,14 @@ fn draw_control(
     ui: &mut egui::Ui,
     item: &Control,
     fields: &mut Fields,
+    language: Language,
     event: &mut Option<String>,
 ) {
     match item {
-        Control::Section { label, action } => {
+        Control::Section { label, action, .. } => {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(label).color(MUTED));
-                draw_control(ui, action, fields, event);
+                draw_control(ui, action, fields, language, event);
             });
         }
         Control::Note { text, quiet } => {
@@ -669,7 +782,7 @@ fn draw_control(
                 .iter()
                 .find(|choice| choice.key == *selected)
                 .map(|choice| choice.label.as_str())
-                .unwrap_or("Select…");
+                .unwrap_or(language.text("Select…"));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(caption).color(MUTED));
                 egui::ComboBox::from_id_salt(id)

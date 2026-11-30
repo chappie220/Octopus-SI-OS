@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod language;
 mod ui;
 
 use client::Session;
@@ -12,10 +13,12 @@ use serde::Serialize;
 use ui::frame;
 use uuid::Uuid;
 
+pub use language::Language;
 pub use ui::{Choice, Control, Fields, Frame, Screen};
 
 #[derive(Default)]
 pub struct App {
+    language: Language,
     screen: Screen,
     before_menu: Screen,
     session: Option<Session>,
@@ -24,6 +27,7 @@ pub struct App {
     fields: Fields,
     pending: Option<Work>,
     busy: bool,
+    refreshing: bool,
     error: String,
     retry: Option<(String, String)>,
 }
@@ -91,13 +95,18 @@ impl App {
         self.apply(completion.result, completion.refresh)
     }
 
+    pub fn set_language(&mut self, language: Language) {
+        self.language = language;
+    }
+
     pub fn frame(&self) -> Frame {
         frame(
+            self.language,
             &self.screen,
             self.workspace.as_ref(),
             self.conversation.as_ref(),
             &self.fields,
-            self.busy,
+            self.busy && !self.refreshing,
             &self.error,
         )
     }
@@ -141,6 +150,7 @@ impl App {
                 }
                 self.pending = Some(Work::Refresh(self.screen.task_id().map(str::to_owned)));
                 self.busy = true;
+                self.refreshing = true;
                 return EventResult {
                     frame: None,
                     fetch: true,
@@ -163,7 +173,12 @@ impl App {
                 Screen::Task(_) => self.go(Screen::Tasks(None)),
                 _ => self.go(Screen::Home),
             },
-            "disconnect" => *self = Self::default(),
+            "disconnect" => {
+                *self = Self {
+                    language: self.language,
+                    ..Self::default()
+                }
+            }
             "open:Home" => self.go(Screen::Home),
             "open:Projects" => self.go(Screen::Projects),
             "open:Agents" => self.go(Screen::Agents),
@@ -235,10 +250,10 @@ impl App {
     }
 
     fn request_id(&mut self, intent: String) -> String {
-        if let Some((previous, id)) = &self.retry {
-            if *previous == intent {
-                return id.clone();
-            }
+        if let Some((previous, id)) = &self.retry
+            && *previous == intent
+        {
+            return id.clone();
         }
         let id = Uuid::new_v4().to_string();
         self.retry = Some((intent, id.clone()));
@@ -247,6 +262,7 @@ impl App {
 
     fn apply(&mut self, result: Result<Update, String>, refresh: bool) -> bool {
         self.busy = false;
+        self.refreshing = false;
         match result {
             Ok(update) => {
                 let changed = !self.error.is_empty()
@@ -330,4 +346,48 @@ fn perform(work: Work, session: Option<Session>) -> Result<Update, String> {
         conversation,
         clear_fields,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_language_relabels_connection_errors_and_preserves_input() {
+        let mut app = App::default();
+        let fields = Fields::from([("origin".into(), "draft address".into())]);
+        assert!(app.operation("connect", fields).fetch);
+        let result = app.take_request().unwrap().run();
+        assert!(app.finish(result));
+        let english = app.frame();
+        app.set_language(Language::from_tag("zh-CN"));
+        let chinese = app.frame();
+        assert_eq!(english.error, "Enter the Octopus server address");
+        assert_eq!(chinese.error, "请输入 Octopus 服务器地址");
+        assert!(chinese.body.iter().any(|control| matches!(control,
+            Control::Input { id, hint, text, .. }
+                if id == "origin" && hint == "服务器地址" && text == "draft address"
+        )));
+        app.operation("disconnect", Fields::new());
+        assert!(app.frame().body.iter().any(|control| matches!(control,
+            Control::Button { label, event, .. } if label == "连接" && event == "connect"
+        )));
+    }
+
+    #[test]
+    fn language_switch_during_poll_keeps_controls_enabled() {
+        let mut app = App {
+            screen: Screen::Projects,
+            session: Some(Session::connect("http://127.0.0.1:4180", &"0".repeat(64)).unwrap()),
+            ..App::default()
+        };
+        assert!(app.operation("poll", Fields::new()).fetch);
+        app.set_language(Language::SimplifiedChinese);
+        let frame = app.frame();
+        assert_eq!(frame.heading, "项目");
+        assert!(matches!(
+            frame.action,
+            Some(Control::Button { enabled: true, .. })
+        ));
+    }
 }

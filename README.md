@@ -112,9 +112,10 @@ PID 及 IPC 命名空间。容器默认断网、根文件系统只读，并移�
 
 ## Android
 
-手机沿用旧版移动布局的 48 dp 顶栏、全宽内容区和左侧抽屉。进入 **Tasks** 后，
-再次打开 **Navigation** 可查看 Projects、Agents 和 Tasks。起始画面保留 Octopus
-标记与带 Project / Agent 选择条的圆角输入区。平板也显示左侧快捷栏。
+Android 的右上角地球按钮可选择 **跟随系统**、**English** 或 **简体中文**。
+语言设置会保存。手机沿用旧版的 48 dp 顶栏、全宽内容区和左侧抽屉。
+在平板上，当应用窗口至少为 600 dp 宽时，任务列表和对话区会并排显示。
+窗口变窄或在分屏中缩小时可从左上角重新打开抽屉，当前会话和草稿会保留。
 
 APK 支持 Android 7.0 及以上的 arm64-v8a 和 x86_64。构建需要 Linux x86_64、
 JDK 21、Android SDK、NDK、`zip`，以及以下 Rust 目标。
@@ -135,6 +136,8 @@ adb install -r android/build/octopus-debug.apk
 在 Windows 10 或 11 x64 上启动 `Octopus.exe`，填写 Linux 服务端的 HTTPS 地址和连接令牌。
 客户端需要支持 OpenGL 2.0 或更高版本的显卡驱动。
 窗口保留原桌面版的图标栏、Projects、Agents 和 Tasks 侧栏，以及独立的对话区。
+标题栏右侧可选跟随系统语言、英文或简体中文。内置常用中文字形来自 Noto Sans CJK SC，
+其字体许可证随构建包提供。
 从源码构建需要 Rust 和 Visual Studio C++ Build Tools。
 
 ```powershell

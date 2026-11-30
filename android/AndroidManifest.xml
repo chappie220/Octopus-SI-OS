@@ -6,7 +6,8 @@
         android:allowBackup="false" android:usesCleartextTraffic="false"
         android:extractNativeLibs="false" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".OctopusActivity" android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|locale|layoutDirection|density|fontScale"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -9,7 +9,7 @@ use jni::{
     objects::{JClass, JString},
     sys::{jboolean, jlong, jstring},
 };
-use octopus_client::App;
+use octopus_client::{App, Language};
 use serde::Serialize;
 
 static NEXT: AtomicI64 = AtomicI64::new(1);
@@ -48,6 +48,40 @@ pub extern "system" fn Java_dev_octopus_OctopusActivity_frame(
     activities
         .get(&id)
         .map_or(std::ptr::null_mut(), |app| encode(&env, app.frame()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_octopus_OctopusActivity_localize(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: jlong,
+    tag: JString,
+) -> jstring {
+    let Ok(tag) = env.get_string(&tag).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let mut activities = ACTIVITIES.lock().expect("activity lock");
+    activities.get_mut(&id).map_or(std::ptr::null_mut(), |app| {
+        app.set_language(Language::from_tag(&tag));
+        encode(&env, app.frame())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_octopus_OctopusActivity_translate(
+    mut env: JNIEnv,
+    _class: JClass,
+    tag: JString,
+    english: JString,
+) -> jstring {
+    let Ok(tag) = env.get_string(&tag).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(english) = env.get_string(&english).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(Language::from_tag(&tag).text(&english))
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 #[unsafe(no_mangle)]
