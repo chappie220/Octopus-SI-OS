@@ -56,13 +56,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --locked --release -p octopus-windows
-      - run: Copy-Item windows/assets/OFL-NotoSansCJK.txt target/release/
       - uses: actions/upload-artifact@v4
         with:
           name: octopus-windows-x64
-          path: |
-            target/release/Octopus.exe
-            target/release/OFL-NotoSansCJK.txt
+          path: target/release/Octopus.exe
           if-no-files-found: error
 
   android:
@@ -95,8 +92,12 @@ jobs:
           script: |
             adb install android/build/octopus-debug.apk
             adb shell am start -W -n dev.octopus/.OctopusActivity
-            adb shell uiautomator dump /sdcard/octopus.xml
-            adb shell cat /sdcard/octopus.xml | grep -q 'Connect to Octopus'
+            for attempt in $(seq 1 12); do
+              adb shell uiautomator dump /sdcard/octopus.xml
+              if adb shell cat /sdcard/octopus.xml | grep -q 'Connect to Octopus'; then exit 0; fi
+              sleep 2
+            done
+            exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: octopus-android

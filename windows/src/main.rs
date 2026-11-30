@@ -3,12 +3,10 @@
 
 #[cfg(windows)]
 mod desktop;
-
 #[cfg(windows)]
-fn main() -> eframe::Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     desktop::open()
 }
-
 #[cfg(not(windows))]
 fn main() {
     eprintln!("Build Octopus for Windows to launch the desktop client.");

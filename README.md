@@ -2,8 +2,8 @@
 
 Octopus 把持久化的 Home 对话、Projects、Agents 和 Tasks 放到 Linux 服务端，
 由原生 Android 和 Windows 客户端操作。服务端、任务队列、数据存储、模型适配和
-两端共用的客户端状态都用 Rust 实现。Windows 使用原生窗口和 Rust 绘制组件，
-Android 宿主通过 JNI 把 Rust 生成的界面模型渲染为系统控件。
+两端共用的客户端状态都用 Rust 实现。Android System WebView 和 Windows WebView2 显示同一份内嵌界面。
+界面沿用原版的导航图标、主页样式和粒子着色器。Home 和任务回复均支持 Markdown。
 
 ## Linux
 
@@ -133,10 +133,9 @@ PID 及 IPC 命名空间。容器默认断网、根文件系统只读，并移�
 
 ## Android
 
-Android 的右上角地球按钮可选择 **跟随系统**、**English** 或 **简体中文**。
-语言设置会保存。手机沿用旧版的 48 dp 顶栏、全宽内容区和左侧抽屉。
-在平板上，当应用窗口至少为 600 dp 宽时，任务列表和对话区会并排显示。
-窗口变窄或在分屏中缩小时可从左上角重新打开抽屉，当前会话和草稿会保留。
+连接页和左下角账户菜单可选择跟随系统、英文或简体中文。语言设置会保存。
+宽窗口并排展示导航、任务侧栏和工作区。手机通过左上角按钮打开导航抽屉。
+主页显示本轮回复，下方的“活动”打开完整历史。
 
 APK 支持 Android 7.0 及以上的 arm64-v8a 和 x86_64。构建需要 Linux x86_64、
 JDK 21、Android SDK、NDK、`zip`，以及以下 Rust 目标。
@@ -155,10 +154,8 @@ adb install -r android/build/octopus-debug.apk
 ## Windows
 
 在 Windows 10 或 11 x64 上启动 `Octopus.exe`，填写 Linux 服务端的 HTTPS 地址和连接令牌。
-客户端需要支持 OpenGL 2.0 或更高版本的显卡驱动。
-窗口保留原桌面版的图标栏、Projects、Agents 和 Tasks 侧栏，以及独立的对话区。
-标题栏右侧可选跟随系统语言、英文或简体中文。内置常用中文字形来自 Noto Sans CJK SC，
-其字体许可证随构建包提供。
+需要安装 Microsoft Edge WebView2 Runtime。使用 GNU 工具链的发行包请先解压，
+让 WebView2Loader.dll 与 Octopus.exe 位于同一目录。
 从源码构建需要 Rust 和 Visual Studio C++ Build Tools。
 
 ```powershell

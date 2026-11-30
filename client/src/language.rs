@@ -19,6 +19,8 @@ impl Language {
             return english;
         }
         match english {
+            "API Providers" => "模型提供方",
+            "Installed" => "已安装",
             "Language" => "语言",
             "System language" => "跟随系统",
             "Cancel" => "取消",

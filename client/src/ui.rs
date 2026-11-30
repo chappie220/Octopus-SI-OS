@@ -35,7 +35,7 @@ impl Screen {
         }
     }
 
-    fn title(&self) -> &str {
+    fn title(&self) -> &'static str {
         match self {
             Self::Connect | Self::Menu => "Octopus",
             Self::Home => "Home",
@@ -56,10 +56,12 @@ impl Screen {
 #[derive(Serialize)]
 pub struct Frame {
     pub heading: String,
+    pub view: &'static str,
+    pub route: Option<String>,
     pub navigation: bool,
     pub destination: &'static str,
     pub welcome_mark: bool,
-    pub home_provider: Option<String>,
+    pub home_environment: Option<String>,
     pub home_message_id: Option<i64>,
     pub compact_reply: bool,
     pub task_canvas: bool,
@@ -74,6 +76,10 @@ pub struct Frame {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Control {
+    Group {
+        label: String,
+        items: Vec<Control>,
+    },
     Section {
         label: String,
         add_label: String,
@@ -109,6 +115,7 @@ pub enum Control {
         speaker: String,
         text: String,
         style: String,
+        html: Option<String>,
     },
     BrowserLink {
         label: String,
@@ -138,6 +145,17 @@ pub(super) fn frame(app: &App) -> Frame {
     let error = &app.error;
     let mut frame = Frame {
         heading: language.text(current.title()).into(),
+        view: current.title(),
+        route: match current {
+            Screen::Connect | Screen::Menu => None,
+            Screen::Task(id) => Some(format!("task:{id}")),
+            Screen::Tasks(Some(id)) => Some(format!("project:{id}")),
+            Screen::NewTask(Some(id)) => Some(format!("task_project:{id}")),
+            Screen::NewTask(None) => Some("task_canvas".into()),
+            Screen::NewProject => Some("new_project".into()),
+            Screen::NewAgent => Some("new_agent".into()),
+            other => Some(format!("open:{}", other.title())),
+        },
         navigation: *current != Screen::Connect,
         destination: match current {
             Screen::Home => "Home",
@@ -151,9 +169,12 @@ pub(super) fn frame(app: &App) -> Frame {
         welcome_mark: false,
         home_message_id: None,
         compact_reply: false,
-        home_provider: workspace
-            .and_then(|w| w.provider.clone())
-            .filter(|_| *current == Screen::Home),
+        home_environment: app
+            .session
+            .as_ref()
+            .filter(|_| *current == Screen::Home)
+            .and_then(|session| session.host())
+            .map(str::to_owned),
         task_canvas: matches!(current, Screen::NewTask(_)),
         task_sidebar: None,
         action: None,
@@ -267,12 +288,13 @@ pub(super) fn frame(app: &App) -> Frame {
                         speaker: language.text(speaker).into(),
                         text: if message.role == Role::Error {
                             language.text(&message.text).into()
-                        } else if message.role == Role::Assistant {
-                            crate::markdown::with_web_links(&message.text)
                         } else {
                             message.text.clone()
                         },
                         style: style.into(),
+                        html: (message.role == Role::Assistant).then(|| {
+                            crate::markdown::render(&crate::markdown::with_web_links(&message.text))
+                        }),
                     });
                 }
                 let running = value.task.status.is_busy();
@@ -355,8 +377,9 @@ pub(super) fn frame(app: &App) -> Frame {
         }
         Screen::Applications => {
             if let Some(workspace) = workspace {
+                let mut providers = Vec::new();
                 if workspace.providers.is_empty() {
-                    frame.body.push(note(
+                    providers.push(note(
                         workspace
                             .provider
                             .as_deref()
@@ -365,14 +388,25 @@ pub(super) fn frame(app: &App) -> Frame {
                     ));
                 }
                 for provider in &workspace.providers {
-                    frame.body.push(note(provider.label(), false));
+                    providers.push(note(provider.label(), false));
                     if workspace.provider.as_deref() == Some(provider.label()) {
-                        frame.body.push(note(language.text("Home provider"), true));
+                        providers.push(note(language.text("Home provider"), true));
                     }
                 }
-                for app in &workspace.applications {
-                    frame.body.push(note(&app.name, false));
-                    frame.body.push(note(language.text(&app.detail), true));
+                frame.body.push(Control::Group {
+                    label: language.text("API Providers").into(),
+                    items: providers,
+                });
+                if !workspace.applications.is_empty() {
+                    let mut apps = Vec::new();
+                    for app in &workspace.applications {
+                        apps.push(note(&app.name, false));
+                        apps.push(note(language.text(&app.detail), true));
+                    }
+                    frame.body.push(Control::Group {
+                        label: language.text("Installed").into(),
+                        items: apps,
+                    });
                 }
             }
         }

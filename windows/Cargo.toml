@@ -12,6 +12,10 @@ path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 octopus-client = { path = "../client" }
 octopus-protocol = { path = "../protocol" }
-eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow"] }
 sys-locale = "0.3"
-egui_commonmark = { version = "0.22", default-features = false, features = ["pulldown_cmark"] }
+tao = "0.34"
+wry = { version = "0.54", default-features = false, features = ["os-webview"] }
+serde_json.workspace = true
+webbrowser = "1"
+arboard = { version = "3", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }

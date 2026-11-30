@@ -3,6 +3,7 @@
 mod client;
 mod language;
 mod markdown;
+pub mod surface;
 mod ui;
 
 use client::Session;

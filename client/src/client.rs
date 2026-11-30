@@ -15,6 +15,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn host(&self) -> Option<&str> {
+        self.origin.host_str()
+    }
+
     pub fn connect(origin: &str, token: &str) -> Result<Self, String> {
         let origin = Url::parse(origin.trim()).map_err(|_| "Enter the Octopus server address")?;
         let encrypted = origin.scheme() == "https";
