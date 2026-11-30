@@ -18,6 +18,10 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.text.TextUtils;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.os.Bundle;
 import android.os.Handler;
 import android.text.InputType;
@@ -71,7 +75,11 @@ public final class OctopusActivity extends Activity {
     private boolean tabletNavigationVisible = true;
     private LinearLayout tabletRail;
     private FrameLayout tabletTasks;
-    private ScrollView contentScroll;
+    private View contentScroll;
+    private WebView transcript;
+    private long visibleHomeMessage = -1;
+    private String transcriptCss;
+    private static native String markdown(String source);
     private ScrollView taskScroll;
     private FrameLayout drawer;
     private View workspaceView;
@@ -93,6 +101,11 @@ public final class OctopusActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 26) appearance |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         else getWindow().setNavigationBarColor(INK);
         getWindow().getDecorView().setSystemUiVisibility(appearance);
+        try (java.util.Scanner css = new java.util.Scanner(getAssets().open("transcript.css"), "UTF-8")) {
+            transcriptCss = css.useDelimiter("\\A").next();
+        } catch (java.io.IOException error) {
+            throw new IllegalStateException(error);
+        }
         state = open();
         updateLanguage(false);
     }
@@ -205,7 +218,7 @@ public final class OctopusActivity extends Activity {
         int contentOffset = keepEditor && contentScroll != null ? contentScroll.getScrollY() : 0;
         int taskOffset = keepEditor && taskScroll != null ? taskScroll.getScrollY() : 0;
         boolean followTail = !keepEditor || contentScroll == null
-                || contentScroll.getChildAt(0).getHeight() - contentOffset - contentScroll.getHeight() <= dp(48);
+                || !contentScroll.canScrollVertically(1);
         Map<String, String> draft = new LinkedHashMap<>();
         if (keepEditor) {
             for (Map.Entry<String, Field> field : fields.entrySet()) {
@@ -244,16 +257,21 @@ public final class OctopusActivity extends Activity {
                 toolbar.addView(new View(this), new LinearLayout.LayoutParams(dp(44), dp(44)));
             }
             JSONObject action = screen.optJSONObject("action");
-            if (action != null) toolbar.addView(new View(this), new LinearLayout.LayoutParams(dp(44), dp(44)));
+            if (action != null && !"Home".equals(destination)) toolbar.addView(new View(this), new LinearLayout.LayoutParams(dp(44), dp(44)));
             String title = screen.getBoolean("task_canvas") ? tr("Tasks") : screen.getString("heading");
             TextView heading = text(title, 15, INK);
             heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            heading.setGravity(Gravity.CENTER);
+            heading.setGravity("Home".equals(destination) ? Gravity.START | Gravity.CENTER_VERTICAL : Gravity.CENTER);
             heading.setPadding(dp(4), 0, dp(4), 0);
             heading.setMaxLines(1);
             heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
             toolbar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-            if (action != null) toolbar.addView(control(action), new LinearLayout.LayoutParams(dp(44), dp(44)));
+            if (action != null) {
+                if ("task:home".equals(action.optString("event"))) {
+                    toolbar.addView(iconButton("History", false, () -> submit("task:home")),
+                            new LinearLayout.LayoutParams(dp(44), dp(44)));
+                } else toolbar.addView(control(action), new LinearLayout.LayoutParams(dp(44), dp(44)));
+            }
             toolbar.addView(iconButton("Language", false, this::chooseLanguage),
                     new LinearLayout.LayoutParams(dp(44), dp(44)));
             root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(48)));
@@ -274,8 +292,21 @@ public final class OctopusActivity extends Activity {
             }
 
             LinearLayout panel = column();
-            panel.setBackgroundColor(PANEL);
-            workspace.addView(panel, new LinearLayout.LayoutParams(0, -1, 1));
+            boolean home = "Home".equals(destination);
+            panel.setBackground(home ? surface(0xffffffff, 14) : surface(PANEL, 0));
+            if (home) {
+                int ambient = getResources().getIdentifier("home_ambient", "drawable", getPackageName());
+                panel.setBackgroundResource(ambient);
+                panel.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View view, android.graphics.Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+                    }
+                });
+                panel.setClipToOutline(true);
+            }
+            LinearLayout.LayoutParams panelLayout = new LinearLayout.LayoutParams(0, -1, 1);
+            if (home) panelLayout.setMargins(dp(3), 0, dp(6), dp(6));
+            workspace.addView(panel, panelLayout);
 
             String error = screen.getString("error");
             if (!error.isEmpty()) {
@@ -284,28 +315,51 @@ public final class OctopusActivity extends Activity {
                 panel.addView(detail);
             }
 
-            ScrollView scrolling = new ScrollView(this);
-            contentScroll = scrolling;
-            scrolling.setFillViewport(true);
-            scrolling.setVerticalScrollBarEnabled(false);
-            LinearLayout body = column();
-            body.setPadding(dp(16), dp(16), dp(16), dp(16));
             boolean welcome = screen.getBoolean("welcome_mark");
-            if (welcome) {
-                if (signedIn) body.setGravity(Gravity.CENTER_VERTICAL);
-                addMark(body);
-            } else if ("Home".equals(destination) && composer != null) {
-                TextView homeTitle = text(tr("Home"), 21, INK);
-                homeTitle.setGravity(Gravity.CENTER);
-                homeTitle.setPadding(0, dp(6), 0, dp(16));
-                body.addView(homeTitle, new LinearLayout.LayoutParams(-1, -2));
+            if (home) {
+                TextView titleView = text(title, 26, INK);
+                titleView.setGravity(Gravity.CENTER);
+                titleView.setPadding(0, dp(28), 0, dp(8));
+                panel.addView(titleView);
+                if (!screen.isNull("home_provider")) {
+                    TextView provider = text(screen.getString("home_provider"), 12, MUTED);
+                    provider.setPadding(dp(10), dp(4), dp(10), dp(4));
+                    provider.setBackground(surface(0xfff5f5f5, 18));
+                    LinearLayout.LayoutParams chip = new LinearLayout.LayoutParams(-2, -2);
+                    chip.gravity = Gravity.CENTER_HORIZONTAL;
+                    panel.addView(provider, chip);
+                }
             }
-            if (screen.getBoolean("task_canvas") && controls.length() > 0) {
-                renderTaskComposer(body, controls);
+            View scrolling;
+            WebView previousTranscript = transcript;
+            transcript = null;
+            if (composer != null && !welcome) {
+                boolean tail = screen.getBoolean("tail") && followTail;
+                long messageId = screen.optLong("home_message_id", -1);
+                int offset = home && visibleHomeMessage != messageId ? 0 : contentOffset;
+                visibleHomeMessage = messageId;
+                transcript = conversationView(controls, home, screen.optBoolean("compact_reply"), tail, offset);
+                scrolling = transcript;
             } else {
-                addControls(body, controls, welcome);
+                ScrollView scrollView = new ScrollView(this);
+                scrollView.setFillViewport(true);
+                scrollView.setVerticalScrollBarEnabled(false);
+                LinearLayout body = column();
+                body.setPadding(dp(16), dp(16), dp(16), dp(16));
+                if (welcome) {
+                    if (signedIn) body.setGravity(Gravity.CENTER_VERTICAL);
+                    addMark(body);
+                }
+                if (screen.getBoolean("task_canvas") && controls.length() > 0) {
+                    renderTaskComposer(body, controls);
+                } else {
+                    addControls(body, controls, welcome);
+                }
+                scrollView.addView(body);
+                scrolling = scrollView;
+                scrolling.post(() -> scrolling.scrollTo(0, contentOffset));
             }
-            scrolling.addView(body);
+            contentScroll = scrolling;
             LinearLayout.LayoutParams scrollLayout = new LinearLayout.LayoutParams(-1, 0, 1);
             scrollLayout.gravity = Gravity.CENTER_HORIZONTAL;
             panel.addView(scrolling, scrollLayout);
@@ -313,16 +367,16 @@ public final class OctopusActivity extends Activity {
             View chatComposer = null;
             if (composer != null) {
                 EditText edit = (EditText) control(composer.getJSONObject(0));
-                if ("Home".equals(destination)) edit.setHint(tr("Message Home"));
                 panel.setPadding(0, 0, 0, dp(13));
                 chatComposer = addComposer(panel, edit, composer.getJSONObject(1), null, "Send message");
             }
 
             View footer = chatComposer;
             panel.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                int contentWidth = Math.min(right - left, dp(CONTENT_WIDTH_DP));
+                int contentWidth = home ? Math.max(1, Math.min(right - left - dp(40), dp(620)))
+                        : Math.min(right - left, dp(CONTENT_WIDTH_DP));
                 setWidth(scrolling, contentWidth);
-                if (footer != null) setWidth(footer, Math.max(0, contentWidth - dp(26)));
+                if (footer != null) setWidth(footer, home ? contentWidth : Math.max(0, contentWidth - dp(26)));
             });
 
             JSONArray tasks = screen.optJSONArray("task_sidebar");
@@ -343,8 +397,10 @@ public final class OctopusActivity extends Activity {
             } else {
                 root.requestFocus();
             }
-            boolean scrollToBottom = screen.getBoolean("tail") && !welcome && followTail;
-            scrolling.post(() -> scrolling.scrollTo(0, scrollToBottom ? body.getHeight() : contentOffset));
+            if (previousTranscript != null) {
+                ((ViewGroup) previousTranscript.getParent()).removeView(previousTranscript);
+                previousTranscript.destroy();
+            }
             if (taskScroll != null && taskOffset != 0) {
                 ScrollView sidebar = taskScroll;
                 sidebar.post(() -> sidebar.scrollTo(0, taskOffset));
@@ -352,6 +408,61 @@ public final class OctopusActivity extends Activity {
         } catch (JSONException error) {
             throw new IllegalStateException(error);
         }
+    }
+
+    private WebView conversationView(JSONArray controls, boolean home, boolean compact, boolean tail, int offset) throws JSONException {
+        WebView view = new WebView(this);
+        view.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        view.getSettings().setAllowFileAccess(false);
+        view.getSettings().setAllowContentAccess(false);
+        view.getSettings().setBlockNetworkLoads(true);
+        view.setVerticalScrollBarEnabled(false);
+        view.getSettings().setTextZoom(Math.round(100 * getResources().getConfiguration().fontScale));
+        view.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
+                Uri url = request.getUrl();
+                if (request.isForMainFrame() && request.hasGesture() && url.getHost() != null
+                        && ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (ActivityNotFoundException error) {
+                        Toast.makeText(OctopusActivity.this, tr("No browser is available"), Toast.LENGTH_LONG).show();
+                    }
+                }
+                return true;
+            }
+
+            @Override public void onPageFinished(WebView web, String url) {
+                web.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long id) {
+                        if (web == transcript) web.scrollTo(0, tail ? Integer.MAX_VALUE : offset);
+                    }
+                });
+            }
+        });
+        StringBuilder html = new StringBuilder("<!doctype html><html lang='")
+                .append(TextUtils.htmlEncode(localeTag)).append("'><meta charset=utf-8>")
+                .append("<meta name=viewport content='width=device-width,initial-scale=1'>")
+                .append("<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'\">")
+                .append("<style>").append(transcriptCss).append("</style><body class='")
+                .append(compact ? "compact" : home ? "home" : "").append("'>");
+        for (int i = 0; i < controls.length(); i++) {
+            JSONObject item = controls.getJSONObject(i);
+            String value = item.getString("text");
+            if ("note".equals(item.getString("kind"))) {
+                html.append("<aside>").append(TextUtils.htmlEncode(value)).append("</aside>");
+                continue;
+            }
+            String style = item.getString("style");
+            html.append("<article class='").append(TextUtils.htmlEncode(style)).append("'>");
+            if (!home || !"assistant".equals(style)) {
+                html.append("<small>").append(TextUtils.htmlEncode(item.getString("speaker"))).append("</small>");
+            }
+            html.append("assistant".equals(style) ? markdown(value) : TextUtils.htmlEncode(value));
+            html.append("</article>");
+        }
+        view.loadDataWithBaseURL(null, html.append("</body></html>").toString(), "text/html", "UTF-8", null);
+        return view;
     }
 
     private void restoreDraft(JSONArray controls, Map<String, String> draft) throws JSONException {
@@ -688,18 +799,6 @@ public final class OctopusActivity extends Activity {
                 });
                 return copy;
             }
-            case "message": {
-                LinearLayout bubble = column();
-                String style = item.getString("style");
-                if (style.equals("user")) bubble.setBackground(surface(0xffeeeeef, 14));
-                bubble.setPadding(dp(12), dp(8), dp(12), dp(10));
-                bubble.addView(text(item.getString("speaker"), 12, MUTED));
-                TextView value = text(item.getString("text"), 16, style.equals("error") ? 0xff9a2330 : INK);
-                value.setTextIsSelectable(true);
-                if (style.equals("tool")) value.setTypeface(Typeface.MONOSPACE);
-                bubble.addView(value);
-                return bubble;
-            }
             default: throw new IllegalArgumentException("Unknown native control " + kind);
         }
     }
@@ -788,6 +887,11 @@ public final class OctopusActivity extends Activity {
                 case "Navigation":
                     canvas.drawRoundRect(3, 5, 21, 19, 2, 2, paint);
                     canvas.drawLine(9, 5, 9, 19, paint);
+                    break;
+                case "History":
+                    canvas.drawCircle(12, 12, 8, paint);
+                    canvas.drawLine(12, 7, 12, 12, paint);
+                    canvas.drawLine(12, 12, 16, 14, paint);
                     break;
                 case "Home":
                     line(canvas, 3, 11, 12, 4, 21, 11, 19, 11, 19, 20, 14, 20, 14, 15,

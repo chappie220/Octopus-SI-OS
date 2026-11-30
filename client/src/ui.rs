@@ -59,6 +59,9 @@ pub struct Frame {
     pub navigation: bool,
     pub destination: &'static str,
     pub welcome_mark: bool,
+    pub home_provider: Option<String>,
+    pub home_message_id: Option<i64>,
+    pub compact_reply: bool,
     pub task_canvas: bool,
     pub task_sidebar: Option<Vec<Control>>,
     pub action: Option<Control>,
@@ -146,6 +149,11 @@ pub(super) fn frame(app: &App) -> Frame {
             _ => "Tasks",
         },
         welcome_mark: false,
+        home_message_id: None,
+        compact_reply: false,
+        home_provider: workspace
+            .and_then(|w| w.provider.clone())
+            .filter(|_| *current == Screen::Home),
         task_canvas: matches!(current, Screen::NewTask(_)),
         task_sidebar: None,
         action: None,
@@ -208,9 +216,12 @@ pub(super) fn frame(app: &App) -> Frame {
                 .push(button(language.text("Disconnect"), "disconnect", !busy));
         }
         Screen::Home | Screen::Task(_) => {
-            frame.tail = true;
+            let home = *current == Screen::Home;
+            frame.tail = !home;
             if let Some(value) = conversation {
-                if value.task.id != "home" {
+                if matches!(current, Screen::Task(id) if id == "home") {
+                    frame.heading = language.text("History").into();
+                } else if value.task.id != "home" {
                     frame.heading = value.task.title.clone();
                 }
                 if value.messages.is_empty() {
@@ -219,7 +230,33 @@ pub(super) fn frame(app: &App) -> Frame {
                         .body
                         .push(note(language.text("How can I help?"), false));
                 }
-                for message in &value.messages {
+                let mut messages = value.messages.as_slice();
+                if home && !messages.is_empty() {
+                    frame.action = Some(button(language.text("History"), "task:home", !busy));
+                    // Home presents the current turn. The history view retains the full transcript.
+                    let start = messages
+                        .iter()
+                        .rposition(|message| message.role == Role::User)
+                        .unwrap_or(0);
+                    messages = &messages[start..];
+                    if let Some(reply) = messages
+                        .iter()
+                        .rposition(|message| matches!(message.role, Role::Assistant | Role::Error))
+                    {
+                        messages = &messages[reply..];
+                        let latest = &messages[0];
+                        frame.home_message_id = Some(latest.seq);
+                        frame.compact_reply = messages.len() == 1
+                            && latest.role == Role::Assistant
+                            && latest.text.chars().count() <= 440
+                            && latest.text.lines().count() <= 5
+                            && !latest.text.lines().any(|line| {
+                                line.trim_start()
+                                    .starts_with(['|', '#', '-', '>', '`', '~'])
+                            });
+                    }
+                }
+                for message in messages {
                     let (speaker, style) = match message.role {
                         Role::User => ("You", "user"),
                         Role::Assistant => ("Octopus", "assistant"),
@@ -230,6 +267,8 @@ pub(super) fn frame(app: &App) -> Frame {
                         speaker: language.text(speaker).into(),
                         text: if message.role == Role::Error {
                             language.text(&message.text).into()
+                        } else if message.role == Role::Assistant {
+                            crate::markdown::with_web_links(&message.text)
                         } else {
                             message.text.clone()
                         },
@@ -246,7 +285,11 @@ pub(super) fn frame(app: &App) -> Frame {
                     input(
                         fields,
                         "message",
-                        language.text("Message Octopus"),
+                        language.text(if home {
+                            "Message Home"
+                        } else {
+                            "Message Octopus"
+                        }),
                         "multiline",
                     ),
                     button(
@@ -745,6 +788,56 @@ mod tests {
     use octopus_protocol::{Status, Task};
 
     use super::*;
+
+    #[test]
+    fn home_shows_this_turn_and_history_retains_older_messages() {
+        use octopus_protocol::{Conversation, Message};
+        let turns = [
+            (Role::User, "old"),
+            (Role::Assistant, "first reply"),
+            (Role::User, "new"),
+        ];
+        let mut app = App {
+            screen: Screen::Home,
+            conversation: Some(Conversation {
+                task: Task {
+                    id: "home".into(),
+                    title: "Home".into(),
+                    project_id: "home".into(),
+                    agent_id: "octopus".into(),
+                    status: Status::Running,
+                },
+                messages: turns
+                    .into_iter()
+                    .enumerate()
+                    .map(|(seq, (role, text))| Message {
+                        seq: seq as i64,
+                        role,
+                        text: text.into(),
+                    })
+                    .collect(),
+            }),
+            ..App::default()
+        };
+        assert!(
+            matches!(&app.frame().body[..], [Control::Message { text, .. }, Control::Note { .. }] if text == "new")
+        );
+        let conversation = app.conversation.as_mut().unwrap();
+        conversation.messages.push(Message {
+            seq: 3,
+            role: Role::Assistant,
+            text: "**完成**".into(),
+        });
+        conversation.task.status = Status::Completed;
+        let home = app.frame();
+        assert!(home.compact_reply && !home.tail);
+        assert_eq!(home.home_message_id, Some(3));
+        assert!(matches!(&home.body[..], [Control::Message { text, .. }] if text == "**完成**"));
+        app.operation("task:home", Fields::new());
+        let history = app.frame();
+        assert_eq!(history.body.len(), 4);
+        assert!(history.tail);
+    }
 
     #[test]
     fn translated_sidebar_preserves_task_titles_and_action_ids() {

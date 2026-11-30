@@ -6,6 +6,7 @@ use eframe::egui::{
     self, Align, Button, Color32, Context, CornerRadius, Frame as Panel, Layout, Margin, RichText,
     Sense, Stroke, TextEdit, pos2, vec2,
 };
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use octopus_client::{App, Completion, Control, Fields, Frame, Language, Screen};
 use octopus_protocol::{Overview, Status};
 
@@ -53,6 +54,7 @@ struct Desktop {
     deferred: Option<String>,
     sidebar: bool,
     logo: Option<egui::TextureHandle>,
+    home_scene: Option<egui::TextureHandle>,
 }
 
 impl Desktop {
@@ -69,16 +71,18 @@ impl Desktop {
         app.set_language(language);
         let frame = app.frame();
         let (tx, rx) = channel();
-        let logo = eframe::icon_data::from_png_bytes(LOGO).ok().map(|image| {
-            ctx.load_texture(
-                "Octopus mark",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width as usize, image.height as usize],
-                    &image.rgba,
-                ),
-                egui::TextureOptions::LINEAR,
-            )
-        });
+        let load_image = |name, bytes: &[u8]| {
+            eframe::icon_data::from_png_bytes(bytes).ok().map(|image| {
+                ctx.load_texture(
+                    name,
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [image.width as usize, image.height as usize],
+                        &image.rgba,
+                    ),
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+        };
         Self {
             app,
             frame,
@@ -91,7 +95,11 @@ impl Desktop {
             in_flight: None,
             deferred: None,
             sidebar: true,
-            logo,
+            logo: load_image("Octopus mark", LOGO),
+            home_scene: load_image(
+                "Home ambient field",
+                include_bytes!("../../client/assets/home-ambient.png"),
+            ),
         }
     }
 
@@ -187,6 +195,16 @@ impl eframe::App for Desktop {
                     }
                     ui.label(RichText::new(&self.frame.heading).size(15.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if matches!(screen, Screen::Home)
+                            && let Some(Control::Button {
+                                label,
+                                event: action,
+                                enabled,
+                            }) = &self.frame.action
+                            && ui.add_enabled(*enabled, Button::new(label)).clicked()
+                        {
+                            event = Some(action.clone());
+                        }
                         let options = [
                             ("system", language.text("System language")),
                             ("en", "English"),
@@ -279,6 +297,16 @@ impl eframe::App for Desktop {
                     .inner_margin(19),
             )
             .show(ctx, |ui| {
+                if matches!(screen, Screen::Home)
+                    && let Some(scene) = &self.home_scene
+                {
+                    ui.painter().image(
+                        scene.id(),
+                        ui.max_rect(),
+                        egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
                 if !self.frame.error.is_empty() {
                     ui.colored_label(ERROR, &self.frame.error);
                     ui.add_space(8.0);
@@ -568,6 +596,52 @@ fn draw_content(
         .body
         .iter()
         .any(|control| matches!(control, Control::Message { .. }));
+    if matches!(screen, Screen::Home)
+        && let Some(composer) = &frame.composer
+    {
+        ui.add_space((ui.available_height() * 0.06).clamp(12.0, 54.0));
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(&frame.heading).size(26.0));
+            if let Some(provider) = &frame.home_provider {
+                Panel::NONE
+                    .fill(SIDEBAR)
+                    .corner_radius(12)
+                    .inner_margin(Margin::symmetric(10, 3))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(provider).size(12.0).color(MUTED))
+                    });
+            }
+        });
+        ui.add_space(12.0);
+        let stage_height = ui.available_height();
+        centered_width(ui, 620.0, |ui| {
+            if frame.welcome_mark {
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), (stage_height - 116.0).max(1.0)),
+                    Layout::centered_and_justified(egui::Direction::TopDown),
+                    |ui| {
+                        ui.vertical_centered(|ui| welcome(ui, logo, note_text(frame)));
+                    },
+                );
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt(("home-response", frame.home_message_id))
+                    .max_height((stage_height - 116.0).max(1.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if frame.compact_reply {
+                            ui.add_space(((stage_height - 176.0) / 2.0).max(0.0));
+                        }
+                        for item in &frame.body {
+                            draw_control(ui, item, fields, language, event);
+                        }
+                    });
+            }
+            ui.add_space(8.0);
+            draw_composer(ui, composer, fields, language, event);
+        });
+        return;
+    }
     if let Some(composer) = &frame.composer {
         if messages
             || frame
@@ -834,6 +908,19 @@ fn draw_control(
                                 ui.add(egui::Label::new(text).wrap().selectable(true));
                             });
                         });
+                });
+            } else if style == "assistant" {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    CommonMarkViewer::new().show(ui, &mut CommonMarkCache::default(), text);
+                });
+                ui.output_mut(|output| {
+                    output.commands.retain(|command| match command {
+                        egui::OutputCommand::OpenUrl(link) => {
+                            link.url.starts_with("https://") || link.url.starts_with("http://")
+                        }
+                        _ => true,
+                    })
                 });
             } else {
                 let text_color = if style == "error" { ERROR } else { INK };

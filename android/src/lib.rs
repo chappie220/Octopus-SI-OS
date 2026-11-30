@@ -132,3 +132,18 @@ fn encode(env: &JNIEnv, value: impl Serialize) -> jstring {
         .and_then(|value| env.new_string(value).ok())
         .map_or(std::ptr::null_mut(), JString::into_raw)
 }
+
+mod markdown;
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_octopus_OctopusActivity_markdown(
+    mut env: JNIEnv,
+    _class: JClass,
+    source: JString,
+) -> jstring {
+    let Ok(source) = env.get_string(&source).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(markdown::render(&source))
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}

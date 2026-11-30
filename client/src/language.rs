@@ -24,6 +24,7 @@ impl Language {
             "Cancel" => "取消",
             "Navigation" => "导航",
             "Close navigation" => "关闭导航",
+            "History" => "历史记录",
             "Back" => "返回",
             "Toggle task sidebar" => "切换任务侧栏",
             "Home" => "主页",

@@ -2,6 +2,7 @@
 
 mod client;
 mod language;
+mod markdown;
 mod ui;
 
 use client::Session;
@@ -174,6 +175,7 @@ impl App {
                 Screen::NewAgent => self.go(Screen::Agents),
                 Screen::NewProject => self.go(Screen::Projects),
                 Screen::NewTask(project) => self.go(Screen::Tasks(project.clone())),
+                Screen::Task(id) if id == "home" => self.go(Screen::Home),
                 Screen::Task(_) => self.go(Screen::Tasks(None)),
                 _ => self.go(Screen::Home),
             },
