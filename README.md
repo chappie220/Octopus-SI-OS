@@ -52,6 +52,7 @@ API 在 `127.0.0.1:4180` 监听，可通过
 
 Android 和 Windows 连接服务端后，在 **设置** 里查看当前 Main 模型、调整思考档位。
 Octopus 从 Ollama 的 `/api/show` 或 OpenRouter 的 `/api/v1/models` 读取能力。
+选定档位后，服务端向 OpenRouter 提交 `reasoning_effort`，向 Ollama 提交 `think`。
 “提供方默认”沿用模型的默认行为。提供方未给出档位时，界面只显示能力状态。
 在同一页打开 **OpenRouter 联网搜索**，该功能使用 OpenRouter 的
 `openrouter:web_search` 服务端工具，回复会保留搜索来源。模型需要支持工具调用，

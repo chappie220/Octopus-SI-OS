@@ -249,7 +249,7 @@ impl Backend {
         match (self.kind, reasoning) {
             (ProviderKind::Ollama, Some(value)) => payload["think"] = json!(value),
             (ProviderKind::OpenRouter, Some(ReasoningValue::Level(effort))) => {
-                payload["reasoning"] = json!({"effort":effort});
+                payload["reasoning_effort"] = json!(effort);
                 if effort != "none" {
                     payload["max_completion_tokens"] = json!(8192);
                 }
@@ -668,7 +668,8 @@ mod tests {
                     "reasoning":{"supported_efforts":["high","medium","none"],"default_effort":"medium","mandatory":true}}]}))
             }))
             .route("/api/v1/chat/completions", post(|Json(payload): Json<Value>| async move {
-                assert_eq!(payload["reasoning"]["effort"], "high");
+                assert_eq!(payload["reasoning_effort"], "high");
+                assert!(payload.get("reasoning").is_none());
                 assert_eq!(payload["tools"][0]["type"], "openrouter:web_search");
                 assert_eq!(payload["provider"]["require_parameters"], true);
                 Json(json!({"choices":[{"message":{"role":"assistant","content":"Found the update.",
@@ -752,6 +753,7 @@ mod tests {
                 assert_eq!(payload["model"], "fixture/model");
                 assert_eq!(payload["max_completion_tokens"], 2048);
                 assert_eq!(payload["stream"], false);
+                assert!(payload.get("reasoning_effort").is_none());
                 let messages = payload["messages"].as_array().unwrap();
                 let last = messages.last().unwrap();
                 let response = if last["content"] == "hello" {
