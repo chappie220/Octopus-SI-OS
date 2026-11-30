@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+
+class ModelFixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        assert self.path == "/api/chat"
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        trail = [m["content"] for m in request["messages"] if m["role"] == "user"]
+        response = {"message": {"role": "assistant", "content": " | ".join(trail)}}
+        body = json.dumps(response).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def check(binary, sandbox):
+    with tempfile.TemporaryDirectory() as data, ThreadingHTTPServer(("127.0.0.1", 0), ModelFixture) as model:
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        token = secrets.token_hex(32)
+        env = dict(os.environ, OCTOPUS_DATA=data, OCTOPUS_PORT="0", OCTOPUS_TOKEN=token,
+                   OCTOPUS_MODEL="fixture", OCTOPUS_OLLAMA_URL=f"http://127.0.0.1:{model.server_port}")
+
+        def start():
+            runtime = subprocess.Popen([binary, "serve"], env=env, stdout=subprocess.PIPE, text=True)
+            line = runtime.stdout.readline()
+            assert line.startswith("Octopus listening at http://"), line
+            return runtime, line.split()[-1]
+
+        runtime, origin = start()
+        try:
+            def request(path, body=None, *, auth=True, status=200):
+                headers = {"Authorization": f"Bearer {token}"} if auth else {}
+                if body is not None:
+                    headers["Content-Type"] = "application/json"
+                request = Request(origin + path, headers=headers,
+                                  data=json.dumps(body).encode() if body is not None else None)
+                try:
+                    response = urlopen(request, timeout=4)
+                except HTTPError as error:
+                    assert error.code == status, (path, error.code, error.read())
+                    return
+                with response:
+                    assert response.status == status, path
+                    return json.load(response)
+
+            def settled(task, expected="completed"):
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline:
+                    item = request(f"/api/v1/tasks/{task}")
+                    if item["task"]["status"] in ("completed", "failed"):
+                        assert item["task"]["status"] == expected, item
+                        return item["messages"]
+                    time.sleep(0.1)
+                raise AssertionError("Task did not settle")
+
+            request("/", auth=False, status=404)
+            request("/api/v1/overview", auth=False, status=401)
+            assert request("/api/v1/overview")["provider"] == "Ollama"
+            project = request("/api/v1/projects", {"name": "Development"})
+            agent = request("/api/v1/agents", {
+                "name": "Reviewer", "model": "fixture", "instructions": "", "workspace_commands": sandbox,
+            })
+            task = {
+                "id": str(uuid4()), "title": "First Task", "project_id": project["id"],
+                "agent_id": agent["id"], "text": "first", "action": "chat",
+            }
+            assert request("/api/v1/tasks", task)["id"] == task["id"]
+            assert request("/api/v1/tasks", task)["id"] == task["id"]
+            assert [message["text"] for message in settled(task["id"])] == ["first", "first"]
+            followup = {"id": str(uuid4()), "text": "second"}
+            request(f"/api/v1/tasks/{task['id']}/messages", followup)
+            request(f"/api/v1/tasks/{task['id']}/messages", followup)
+            assert [message["text"] for message in settled(task["id"])] == [
+                "first", "first", "second", "first | second",
+            ]
+
+            if sandbox:
+                command = dict(task, id=str(uuid4()), action="command",
+                               text="set -eu; test $(id -u) -ne 0; . /etc/os-release; test \"$ID\" = debian; "
+                                    "test ! -w /etc; test ! -e /run/podman/podman.sock; printf isolated > proof; cat proof")
+                assert request("/api/v1/tasks", command)["status"] == "queued"
+                assert settled(command["id"])[-1]["text"].strip() == "isolated"
+                assert (Path(data) / "workspaces" / project["id"] / "proof").read_text() == "isolated"
+
+            runtime.terminate()
+            assert runtime.wait(timeout=20) == 0
+            runtime, origin = start()
+            assert request("/api/v1/tasks/" + task["id"])["task"]["status"] == "completed"
+            print("Verified authentication, Project and Agent creation, task admission, chat, and restart.")
+            if sandbox:
+                print("Verified Debian Slim execution and Project workspace isolation with rootless Podman and crun.")
+        finally:
+            runtime.terminate()
+            runtime.wait(timeout=20)
+            model.shutdown()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=lambda path: str(Path(path).resolve()))
+    parser.add_argument("--sandbox", action="store_true")
+    args = parser.parse_args()
+    check(args.binary, args.sandbox)

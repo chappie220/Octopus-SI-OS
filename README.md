@@ -1,0 +1,80 @@
+# Octopus
+
+Octopus 把持久化的 Home 对话、Projects、Agents 和 Tasks 放到 Linux 服务端，
+由原生 Android 客户端操作。服务端、任务队列、数据存储、模型适配和客户端状态
+都用 Rust 实现。Android 宿主通过 JNI 把 Rust 生成的界面模型渲染为系统控件。
+
+## Linux
+
+发行构建提供 x86_64 Linux 和 aarch64 Alpine 的 musl 可执行文件。树莓派 5 需要
+64 位 Alpine，可用 `uname -m` 确认结果是 `aarch64`。从源码本机编译时使用
+Rust、C 编译器和系统证书。
+
+```sh
+cargo build --locked --release -p octopus
+```
+
+用普通用户运行服务。默认数据目录为 `~/.local/share/octopus`。测试或部署到
+指定目录时，设置 `OCTOPUS_DATA` 并使用该用户拥有的 `0700` 目录。
+
+```sh
+export OCTOPUS_TOKEN="$(openssl rand -hex 32)"
+export OCTOPUS_OLLAMA_URL=http://127.0.0.1:11434
+export OCTOPUS_MODEL=your-installed-ollama-model
+./octopus serve
+```
+
+将生成的连接令牌输入 Android 客户端。Ollama URL 和模型只用于聊天。单独运行
+容器命令时可以省略它们。API 在 `127.0.0.1:4180` 监听，可通过
+`OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS 反向代理，把 `/api/v1/`
+和 Authorization 请求头转发到服务端。
+
+## 沙盒
+
+Alpine 安装 `podman crun shadow-uidmap fuse-overlayfs`，Debian 或 Ubuntu
+安装 `podman crun uidmap fuse-overlayfs`。给运行用户分配 subordinate UID/GID，
+并配置该用户可写的 `XDG_RUNTIME_DIR`。在同一个用户会话中预拉取镜像。
+
+```sh
+podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
+./octopus doctor
+```
+
+工作区命令从 Debian Slim 启动，使用 rootless Podman、crun 和独立的用户、
+PID 及 IPC 命名空间。容器默认断网、根文件系统只读，并移除 capabilities。
+命令获得当前 Project 的可写工作区、临时目录和有限的执行时间及进程资源。
+项目工作区保存在 `$OCTOPUS_DATA/workspaces/`。沙盒在任务结束或超时后清理，
+重启时会处理仍在回收队列中的容器。
+
+在 Android 的 **Agents** 中新建 Agent 并启用 **Allow workspace commands**，
+然后在 **Tasks** 中选择这个 Agent。**Run as a shell command** 用于明确执行
+用户输入的命令。普通聊天也可以在已授权的 Agent 中调用工作区工具。
+
+## Android
+
+APK 支持 Android 7.0 及以上的 arm64-v8a 和 x86_64。构建需要 Linux x86_64、
+JDK 21、Android SDK、NDK、`zip`，以及以下 Rust 目标。
+
+```sh
+sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+rustup target add aarch64-linux-android x86_64-linux-android
+./android/build.sh
+adb install -r android/build/octopus-debug.apk
+```
+
+在手机上填写 HTTPS 地址和连接令牌。USB 调试时也可以执行
+`adb reverse tcp:4180 tcp:4180`，再连接 `http://127.0.0.1:4180`。
+构建生成本地签名的调试 APK。
+
+## 验证
+
+```sh
+cargo fmt --all --check
+cargo check --locked --workspace
+python3 tests/smoke.py target/release/octopus
+python3 tests/smoke.py target/release/octopus --sandbox
+```
+
+普通冒烟测试用本地 Ollama 协议测试服务验证对话与持久化。加
+`--sandbox` 后也会启动实际 Debian Slim 容器。CI 分别在 x86_64 和 aarch64
+的 Alpine 环境构建并测试运行时。

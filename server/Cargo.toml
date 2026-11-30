@@ -1,0 +1,21 @@
+[package]
+name = "octopus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+octopus-protocol = { path = "../protocol" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+reqwest.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustix = { version = "1", features = ["process"] }
+sha2 = "0.10"
+subtle = "2"
+fs2 = "0.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "signal", "io-util", "sync", "time"] }
