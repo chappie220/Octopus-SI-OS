@@ -26,7 +26,7 @@ fn opencodex_google_safety_settings_cross_the_descriptor_boundary() {
 fn opencodex_configuration_selects_the_bridge_at_the_toml_root() {
     let root = tempfile::tempdir().unwrap();
     let descriptor: InterfaceDescriptor = serde_json::from_str(include_str!(
-        "../../../../../world_provider_openrouter/interface.json"
+        "../../../../../world_provider_anthropic/interface.json"
     ))
     .unwrap();
     let declared = descriptor_config(&descriptor).unwrap().unwrap();
@@ -65,9 +65,9 @@ fn opencodex_configuration_selects_the_bridge_at_the_toml_root() {
     let sonnet = catalog
         .models
         .iter()
-        .find(|model| model.slug == "anthropic/claude-sonnet-5")
+        .find(|model| model.slug == "claude-sonnet-5-5")
         .unwrap();
-    assert_eq!(sonnet.context_window, Some(400000));
+    assert_eq!(sonnet.context_window, Some(700000));
     assert_eq!(sonnet.max_context_window, Some(1000000));
     assert!(!sonnet.used_fallback_model_metadata);
 }
@@ -75,9 +75,9 @@ fn opencodex_configuration_selects_the_bridge_at_the_toml_root() {
 #[test]
 fn opencodex_reads_the_interface_local_store_for_owner_and_task_interfaces() {
     let root = tempfile::tempdir().unwrap();
-    let owner = root.path().join("world_provider_openrouter");
-    let scope = SecretScope::named("world_provider_openrouter").unwrap();
-    let name = SecretName::new("OPENROUTER_API_KEY").unwrap();
+    let owner = root.path().join("world_provider_together");
+    let scope = SecretScope::named("world_provider_together").unwrap();
+    let name = SecretName::new("TOGETHER_API_KEY").unwrap();
     let store = SecretsManager::new_with_keyring_store(
         owner.clone(),
         SecretsBackendKind::Local,
@@ -87,7 +87,7 @@ fn opencodex_reads_the_interface_local_store_for_owner_and_task_interfaces() {
         .set(&scope, &name, "test-interface-private-key")
         .unwrap();
     let mut descriptor: InterfaceDescriptor = serde_json::from_str(include_str!(
-        "../../../../../world_provider_openrouter/interface.json"
+        "../../../../../world_provider_together/interface.json"
     ))
     .unwrap();
     let config = descriptor_config(&descriptor).unwrap().unwrap();
@@ -100,7 +100,7 @@ fn opencodex_reads_the_interface_local_store_for_owner_and_task_interfaces() {
         .unwrap();
     transport.auth_env_key = None;
     transport.auth_secret_ref =
-        Some("secret://world_provider_openrouter/OPENROUTER_API_KEY".into());
+        Some("secret://world_provider_together/TOGETHER_API_KEY".into());
     let (arrivals, _) = tokio::sync::mpsc::channel(1);
     let mut ctx = InterfaceLiftContext::unprivileged(
         descriptor.id.clone(),
@@ -120,7 +120,7 @@ fn opencodex_reads_the_interface_local_store_for_owner_and_task_interfaces() {
             .as_deref(),
         Some("test-interface-private-key")
     );
-    descriptor.id = octopus_descriptors::InterfaceId::new("world_provider_openrouter_task");
+    descriptor.id = octopus_descriptors::InterfaceId::new("world_provider_together_task");
     ctx.root_slots.clear();
     ctx.root_slots
         .insert(PROVIDER_SECRET_OWNER_ROOT_SLOT.into(), owner.clone());
@@ -131,7 +131,7 @@ fn opencodex_reads_the_interface_local_store_for_owner_and_task_interfaces() {
         Some("test-interface-private-key")
     );
     let mut wrong_scope = transport.clone();
-    wrong_scope.auth_secret_ref = Some("secret://world_provider_other/OPENROUTER_API_KEY".into());
+    wrong_scope.auth_secret_ref = Some("secret://world_provider_other/TOGETHER_API_KEY".into());
     assert!(
         resolve_api_key(&ctx, &descriptor, &wrong_scope, &config, &PrivateValues { owner: None })
             .unwrap_err()

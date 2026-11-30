@@ -5,7 +5,7 @@ use octopus_interface_transport::InterfaceHostIoLimits;
 fn opencodex_auth_does_not_require_or_import_the_machine_chatgpt_store() {
     let root = tempfile::tempdir().unwrap();
     let descriptor: InterfaceDescriptor = serde_json::from_str(include_str!(
-        "../../../../../world_provider_openrouter/interface.json"
+        "../../../../../world_provider_together/interface.json"
     ))
     .unwrap();
     let mode =
@@ -15,7 +15,7 @@ fn opencodex_auth_does_not_require_or_import_the_machine_chatgpt_store() {
     let ctx = InterfaceLiftContext::unprivileged(
         descriptor.id.clone(),
         root.path()
-            .join("registry/interface/world_provider_openrouter"),
+            .join("registry/interface/world_provider_together"),
         Some(descriptor.clone()),
         root.path().join("interfaces"),
         root.path().join("movements.jsonl"),

@@ -214,7 +214,10 @@ jobs:
 
       - name: Cargo.lock advisories against deny.toml
         if: ${{ !cancelled() && steps.cargo-deny.outcome == 'success' }}
-        run: cargo deny --locked check advisories
+        run: |
+          dalek_dependents="$(cargo tree --locked --invert curve25519-dalek --depth 1 --prefix none --format '{p}')"
+          printf '%s\n' "$dalek_dependents" | diff -u <(printf '%s\n' 'curve25519-dalek v4.1.3' 'x25519-dalek v2.0.1') -
+          cargo deny --locked check advisories
 
       - name: Container room helper Cargo.lock advisories against its deny.toml
         if: ${{ !cancelled() && steps.cargo-deny.outcome == 'success' }}
