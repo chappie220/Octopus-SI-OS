@@ -146,33 +146,32 @@ impl Telegram {
         }
         for update in updates {
             let next_part = if offset == update.update_id { part } else { 0 };
-            if let Some(message) = update.message.filter(|message| self.allowed(message)) {
-                if let Some(text) = message.text.as_deref() {
-                    if let Ok(text) = crate::text(text) {
-                        let response = if text == "/start" || text == "/help" {
-                            if self.home { "Send a message to continue your Octopus Home conversation." }
-                            else { "Send a message to start or continue your Octopus Telegram conversation." }.into()
-                        } else {
-                            self.forward(store, queued, conversation, message.message_id, text)
-                                .await?
-                        };
-                        for (index, chunk) in split_text(&response)
-                            .into_iter()
-                            .enumerate()
-                            .skip(next_part as usize)
-                        {
-                            let _: Value = self.api("sendMessage", json!({
-                                "chat_id": self.chat,
-                                "text": chunk,
-                                "reply_parameters": {"message_id":message.message_id, "allow_sending_without_reply":true}
-                            })).await?;
-                            store.advance_telegram(
-                                self.bot,
-                                update.update_id,
-                                (index + 1) as u32,
-                            )?;
-                        }
+            if let Some(message) = update.message.filter(|message| self.allowed(message))
+                && let Some(text) = message.text.as_deref()
+                && let Ok(text) = crate::text(text)
+            {
+                let response = if text == "/start" || text == "/help" {
+                    if self.home {
+                        "Send a message to continue your Octopus Home conversation.".into()
+                    } else {
+                        "Send a message to start or continue your Octopus Telegram conversation."
+                            .into()
                     }
+                } else {
+                    self.forward(store, queued, conversation, message.message_id, text)
+                        .await?
+                };
+                for (index, chunk) in split_text(&response)
+                    .into_iter()
+                    .enumerate()
+                    .skip(next_part as usize)
+                {
+                    let _: Value = self.api("sendMessage", json!({
+                        "chat_id": self.chat,
+                        "text": chunk,
+                        "reply_parameters": {"message_id":message.message_id, "allow_sending_without_reply":true}
+                    })).await?;
+                    store.advance_telegram(self.bot, update.update_id, (index + 1) as u32)?;
                 }
             }
             store.advance_telegram(self.bot, update.update_id + 1, 0)?;

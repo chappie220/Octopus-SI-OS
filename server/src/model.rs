@@ -312,10 +312,10 @@ impl Backend {
         let mut assistant = json!({"role": "assistant", "content": content});
         if !verified.is_empty() {
             assistant["tool_calls"] = message["tool_calls"].clone();
-            if self.kind == ProviderKind::OpenRouter {
-                if let Some(reasoning_details) = message.get("reasoning_details") {
-                    assistant["reasoning_details"] = reasoning_details.clone();
-                }
+            if self.kind == ProviderKind::OpenRouter
+                && let Some(reasoning_details) = message.get("reasoning_details")
+            {
+                assistant["reasoning_details"] = reasoning_details.clone();
             }
         }
         Ok(Reply {
