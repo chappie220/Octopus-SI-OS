@@ -55,7 +55,22 @@ def check(binary, sandbox):
             assert line.startswith("Octopus listening at http://"), line
             return runtime, line.split()[-1]
 
+        def workspace_control(action):
+            return subprocess.check_output([binary, "sandbox", action], env=env, text=True, timeout=45)
+
+        def site_ready(address):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                try:
+                    with urlopen(address, timeout=2) as response:
+                        assert response.read() == b"Persistent site"
+                        return
+                except OSError:
+                    time.sleep(0.2)
+            raise AssertionError(f"Sandbox site did not respond at {address}")
+
         runtime, origin = start()
+        container = None
         try:
             def request(path, body=None, *, auth=True, status=200):
                 headers = {"Authorization": f"Bearer {token}"} if auth else {}
@@ -72,8 +87,8 @@ def check(binary, sandbox):
                     assert response.status == status, path
                     return json.load(response)
 
-            def settled(task, expected="completed"):
-                deadline = time.monotonic() + 90
+            def settled(task, expected="completed", timeout=90):
+                deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline:
                     item = request(f"/api/v1/tasks/{task}")
                     if item["task"]["status"] in ("completed", "failed"):
@@ -107,15 +122,38 @@ def check(binary, sandbox):
             ]
 
             if sandbox:
-                command = dict(task, id=str(uuid4()), action="command",
-                               text="set -eu; test $(id -u) -ne 0; . /etc/os-release; test \"$ID\" = debian; "
-                                    "test ! -w /etc; test ! -e /run/podman/podman.sock; printf isolated > proof; cat proof")
-                assert request("/api/v1/tasks", command)["status"] == "queued"
-                assert settled(command["id"])[-1]["text"].strip() == "isolated"
-                assert (Path(data) / "workspaces" / project["id"] / "proof").read_text() == "isolated"
+                status = workspace_control("status")
+                container = next(line.split()[1] for line in status.splitlines() if line.startswith("Container: "))
+                assert "State: not created" in status
+                workspace = Path(data) / "workspaces"
+                (workspace / "host-proof").write_text("from-host")
+
+                def command(text, *, project_id=project["id"], timeout=90):
+                    job = dict(task, id=str(uuid4()), project_id=project_id, action="command", text=text)
+                    assert request("/api/v1/tasks", job)["status"] == "queued"
+                    return settled(job["id"], timeout=timeout)[-1]["text"].strip()
+
+                command("set -eu; test $(id -u) -eq 0; . /etc/os-release; test \"$ID\" = debian; "
+                        "test ! -e /run/podman/podman.sock; test \"$(pwd)\" = /workspace; "
+                        "test \"$(cat host-proof)\" = from-host; printf shared > proof; "
+                        "apt-get -qq update; apt-get -qq install -y busybox; "
+                        "mkdir -p .octopus site; printf 'Persistent site' > site/index.html; "
+                        "printf 'exec busybox httpd -f -p 0.0.0.0:8080 -h /workspace/site\\n' "
+                        "> .octopus/start-sites.sh", timeout=300)
+                assert (workspace / "proof").read_text() == "shared"
+                assert (workspace / "proof").stat().st_uid == os.getuid()
+                second_project = request("/api/v1/projects", {"name": "Shared"})
+                assert command("set -eu; command -v busybox >/dev/null; cat proof",
+                               project_id=second_project["id"]) == "shared"
+                assert "State: stopped" in workspace_control("stop")
+                status = workspace_control("start")
+                address = next(line.split()[1] for line in status.splitlines() if line.startswith("Site: "))
+                site_ready(address)
 
             runtime.terminate()
             assert runtime.wait(timeout=20) == 0
+            if sandbox:
+                site_ready(address)
             env.update(OCTOPUS_PROVIDER="openrouter", OCTOPUS_OPENROUTER_API_KEY="fixture-key")
             runtime, origin = start()
             assert request("/api/v1/tasks/" + task["id"])["task"]["status"] == "completed"
@@ -135,11 +173,16 @@ def check(binary, sandbox):
             assert settled(task["id"])[-1]["text"] == "first | second | third"
             print("Verified task lifecycle, Ollama, legacy data migration, and per-Agent provider selection.")
             if sandbox:
-                print("Verified Debian Slim execution and Project workspace isolation with rootless Podman and crun.")
+                assert command("set -eu; command -v busybox >/dev/null; cat proof") == "shared"
+                command("set -eu; apt-get -qq purge -y busybox; ! command -v busybox")
+                print("Verified global Podman workspace, host storage, APT install/purge, and persistent site.")
         finally:
             runtime.terminate()
             runtime.wait(timeout=20)
             model.shutdown()
+            if container:
+                subprocess.run(["podman", "--remote=false", "--runtime=crun", "rm", "-f", "--ignore", container],
+                               check=True, timeout=30)
 
 
 if __name__ == "__main__":

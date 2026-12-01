@@ -86,10 +86,18 @@ Codex，在 `/hooks` 中检查并信任这两个 Hook，再以相同环境启动
 移动 `octopus` 可执行文件后，重新生成 Hooks 以更新路径。
 
 Home 和选用内置 Octopus Agent 的任务可以调用 `codex_delegate`。主 Agent 把委托交给
-`codex exec`，同时启动本地 stdio
-MCP 服务。Codex 可以查询当前 Project 信息、读取其中的普通文本文件并返回建议。
-项目文件只读，模型的终端工具关闭。活动记录显示 Hook 生命周期和 Codex 的最终回复，
-项目文件会在工具读取后提交到所登录的 Codex 服务。
+`codex exec`，工作目录是宿主机的 `$OCTOPUS_DATA/workspaces/`，和 Debian 容器的
+`/workspace` 共享文件。Codex 用自己的权限配置运行工具和编辑文件。Octopus 提供任务
+信息和文件读取的 MCP 工具，并在活动记录显示 Hook 生命周期和 Codex 的最终回复。
+
+托管插件在 `$OCTOPUS_DATA/codex-plugin/profile/config.toml` 为缺少的键补上以下 Codex
+设置。使用外部 CLI 时，可以在 `$OCTOPUS_CODEX_HOME/config.toml` 设置相同的参数。
+
+```toml
+default_permissions = ":workspace"
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+```
 
 ## Telegram
 
@@ -112,8 +120,9 @@ export OCTOPUS_TELEGRAM_MODE=home
 
 ## 沙盒
 
-Alpine 安装 `podman crun shadow-uidmap fuse-overlayfs`，Debian 或 Ubuntu
-安装 `podman crun uidmap fuse-overlayfs`。给运行用户分配 subordinate UID/GID，
+Alpine 安装 `podman crun shadow-uidmap fuse-overlayfs catatonit`，Debian 或 Ubuntu
+安装 `podman crun uidmap fuse-overlayfs catatonit`。按 Podman 版本安装 rootless 网络助手，
+Podman 5 及以上用 `passt`，Podman 4 通常用 `slirp4netns`。给运行用户分配 subordinate UID/GID，
 并配置该用户可写的 `XDG_RUNTIME_DIR`。在同一个用户会话中预拉取镜像。
 
 ```sh
@@ -121,15 +130,31 @@ podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
 ./octopus doctor
 ```
 
-工作区命令从 Debian Slim 启动，使用 rootless Podman、crun 和独立的用户、
-PID 及 IPC 命名空间。容器默认断网、根文件系统只读，并移除 capabilities。
-命令获得当前 Project 的可写工作区、临时目录和有限的执行时间及进程资源。
-项目工作区保存在 `$OCTOPUS_DATA/workspaces/`。沙盒在任务结束或超时后清理，
-重启时会处理仍在回收队列中的容器。
+所有 Agent 的工作区命令共用一个长期运行的 Debian Slim 容器。容器可联网，内部的 root
+映射到运行 Octopus 的宿主普通用户。可以用 `apt-get update`、`apt-get install` 和
+`apt-get purge` 管理软件，安装结果随容器保留。命令从 `/workspace` 开始执行，最长
+10 分钟。`/workspace` 可写挂载宿主机的 `$OCTOPUS_DATA/workspaces/`，旧项目目录
+保留在该目录下。文件与宿主机即时共享。
 
 在客户端的 **Agents** 中新建 Agent 并启用 **Allow workspace commands**，
 然后在 **Tasks** 中选择这个 Agent。**Run as a shell command** 用于明确执行
 用户输入的命令。普通聊天也可以在已授权的 Agent 中调用工作区工具。
+
+### 在沙盒里运行站点
+
+让站点监听容器内的 `0.0.0.0:8080`。首次创建沙盒时，Octopus 把它映射到宿主机的
+`127.0.0.1` 上的一个可用端口。需要固定端口或局域网访问时，在创建前设置
+`OCTOPUS_SITE_BIND=127.0.0.1:18080` 或 `OCTOPUS_SITE_BIND=0.0.0.0:18080`。
+
+工作区命令可以在后台启动站点，并把标准输入和输出重定向。也可以把启动命令写进
+`/workspace/.octopus/start-sites.sh`。每次容器启动时会执行这个脚本，日志写入
+`/workspace/.octopus/sites.log`。容器和站点可在 Octopus 服务重启期间继续运行。
+
+```sh
+./octopus sandbox start   # 启动容器并显示站点地址
+./octopus sandbox status  # 查看状态和端口
+./octopus sandbox stop    # 停止容器，保留文件和已装软件
+```
 
 ## Android
 

@@ -21,4 +21,5 @@ fs2 = "0.4"
 tempfile = "3"
 flate2 = "1"
 tar = "0.4"
+toml_edit = "0.25"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "net", "process", "signal", "io-util", "sync", "time"] }

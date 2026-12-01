@@ -52,6 +52,10 @@ async fn main() -> Result<()> {
         Some("mcp") => codex::mcp(),
         Some("codex-hook") => codex::receive_hook(),
         Some("codex-hooks") => codex::hook_config(),
+        Some("sandbox") => {
+            let action = std::env::args().nth(2).unwrap_or_else(|| "status".into());
+            Sandbox::open(&data_path()?)?.manage(&action).await
+        }
         Some("doctor") => {
             Sandbox::check().await?;
             println!("Rootless Podman with crun is ready. Sandbox image: {IMAGE}");
@@ -63,7 +67,7 @@ async fn main() -> Result<()> {
         }
         Some("--help" | "-h") => {
             println!(
-                "octopus [serve | doctor | codex-hooks | codex-hook | mcp]\n\nSet OCTOPUS_TOKEN to a 64-character hexadecimal token.\nOCTOPUS_DATA selects the data directory. OCTOPUS_PORT defaults to 4180."
+                "octopus [serve | doctor | sandbox [start | stop | status] | codex-hooks | codex-hook | mcp]\n\nSet OCTOPUS_TOKEN to a 64-character hexadecimal token.\nOCTOPUS_DATA selects the data directory. OCTOPUS_PORT defaults to 4180."
             );
             Ok(())
         }
@@ -180,9 +184,6 @@ async fn run_queue(
             let result = tokio::select! {
                 result = model::execute(&job, &state.providers, &sandbox, &state.store, codex) => result,
                 _ = stop.changed() => {
-                    if let Err(error) = sandbox.recover(&state.store).await {
-                        eprintln!("Sandbox shutdown: {error:#}");
-                    }
                     Err(anyhow::anyhow!("Octopus stopped during this turn"))
                 }
             };

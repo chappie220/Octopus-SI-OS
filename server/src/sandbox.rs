@@ -1,9 +1,11 @@
 use std::io;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use uuid::Uuid;
@@ -12,11 +14,19 @@ use crate::store::Store;
 
 pub const IMAGE: &str = "docker.io/library/debian:bookworm-slim";
 const OUTPUT_LIMIT: usize = 16 * 1024;
-const COMMAND_LIMIT: Duration = Duration::from_secs(60);
+const COMMAND_LIMIT: Duration = Duration::from_secs(630);
 const CONTROL_LIMIT: Duration = Duration::from_secs(15);
+const SITE_PORT: &str = "8080";
+const WORKSPACE_LABEL: &str = "io.octopus.workspace";
+const START_WORKSPACE: &str = "\
+    if [ -f .octopus/start-sites.sh ]; then\n\
+        /bin/sh .octopus/start-sites.sh >> .octopus/sites.log 2>&1 </dev/null &\n\
+    fi\n\
+    exec sleep infinity";
 
 pub struct Sandbox {
     workspaces: PathBuf,
+    name: String,
 }
 
 struct Output {
@@ -43,7 +53,13 @@ impl Sandbox {
             workspaces.canonicalize()? == workspaces,
             "Workspace root must be a real directory"
         );
-        Ok(Self { workspaces })
+        let digest = Sha256::digest(data.as_os_str().as_encoded_bytes());
+        let name = format!("octopus-workspace-{digest:x}");
+        Ok(Self { workspaces, name })
+    }
+
+    pub fn workspace(&self) -> &Path {
+        &self.workspaces
     }
 
     pub async fn check() -> Result<()> {
@@ -74,84 +90,153 @@ impl Sandbox {
         Ok(())
     }
 
-    pub async fn run(
-        &self,
-        store: &Store,
-        task: &str,
-        project: &str,
-        shell: &str,
-    ) -> Result<String> {
-        Self::check().await?;
-        self.recover(store).await?;
-        let workspace = self.workspace(project)?;
-        let source = workspace
-            .to_str()
-            .context("Project workspace path must be UTF-8")?;
-        ensure!(
-            !source.contains([',', '\n', '\r']),
-            "Project workspace path contains a reserved character"
-        );
-        let mount = format!("type=bind,src={source},dst=/workspace,bind-propagation=rprivate");
-        let name = format!("octopus-{}", Uuid::new_v4());
-        store.track_container(&name, task)?;
+    pub async fn run(&self, shell: &str) -> Result<String> {
+        self.start().await?;
         let mut command = podman()?;
         command.args([
-            "run",
-            "--rm",
-            "--name",
-            &name,
-            "--pull=never",
-            "--network=none",
-            "--http-proxy=false",
-            "--userns=keep-id",
-            "--pid=private",
-            "--ipc=private",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "--read-only",
-            "--read-only-tmpfs=false",
-            "--tmpfs=/tmp:rw,nodev,nosuid,size=64m",
-            "--cgroups=disabled",
-            "--ulimit=nproc=128:128",
-            "--ulimit=data=536870912:536870912",
-            "--ulimit=nofile=256:256",
-            "--workdir=/workspace",
-            "--mount",
-            &mount,
-            "--env=HOME=/tmp",
-            IMAGE,
+            "exec",
+            &self.name,
+            "/usr/bin/timeout",
+            "--kill-after=5s",
+            "600s",
             "/bin/sh",
-            "-lc",
+            "-c",
             shell,
         ]);
-        let result = capture(command, COMMAND_LIMIT).await;
-        self.remove(&name).await?;
-        store.retire_container(&name)?;
-        let output = result?;
+        let output = capture(command, COMMAND_LIMIT).await?;
         let status = output
             .status
             .code()
-            .map_or_else(|| "signal".to_owned(), |code| code.to_string());
-        if !output.status.success() {
-            bail!("Sandbox exit {status}\n{}", output.text().trim_end());
-        }
-        Ok(
-            if output.stdout.trim().is_empty() && output.stderr.trim().is_empty() {
-                "Command finished with exit code 0.".into()
-            } else {
-                output.text()
-            },
-        )
+            .map_or_else(|| "signal".into(), |code| code.to_string());
+        ensure!(
+            output.status.success(),
+            "Sandbox exit {status}\n{}",
+            output.text().trim_end()
+        );
+        let text = output.text();
+        Ok(if text.trim().is_empty() {
+            "Command finished with exit code 0.".into()
+        } else {
+            text
+        })
     }
 
-    pub fn workspace(&self, project: &str) -> Result<PathBuf> {
-        let path = self.workspaces.join(project);
-        std::fs::create_dir_all(&path)?;
+    pub async fn manage(&self, action: &str) -> Result<()> {
+        Self::check().await?;
+        match action {
+            "start" => self.start().await?,
+            "stop" => {
+                if self.state().await? == Some(true) {
+                    control(&["stop", "--time=5", &self.name]).await?;
+                }
+            }
+            "status" => {}
+            _ => bail!("Use octopus sandbox start, stop, or status"),
+        }
+        println!("Container: {}", self.name);
+        println!("Workspace: {}", self.workspaces.display());
+        match self.state().await? {
+            Some(true) => {
+                let address = control(&["port", &self.name, "8080/tcp"]).await?;
+                println!("State: running\nSite: http://{}", address.trim());
+            }
+            Some(false) => println!("State: stopped"),
+            None => println!("State: not created"),
+        }
+        Ok(())
+    }
+
+    async fn state(&self) -> Result<Option<bool>> {
+        let mut command = podman()?;
+        command.args(["container", "exists", &self.name]);
+        let exists = capture(command, CONTROL_LIMIT).await?;
+        match exists.status.code() {
+            Some(0) => {}
+            Some(1) => return Ok(None),
+            _ => bail!(
+                "Could not check the Octopus workspace container: {}",
+                exists.text()
+            ),
+        }
+        let format =
+            format!("{{{{ index .Config.Labels \"{WORKSPACE_LABEL}\" }}}} {{{{.State.Running}}}}");
+        let status = control(&["container", "inspect", "--format", &format, &self.name]).await?;
+        match status.trim().split_once(' ') {
+            Some((name, "true")) if name == self.name => Ok(Some(true)),
+            Some((name, "false")) if name == self.name => Ok(Some(false)),
+            _ => bail!("Unexpected Octopus workspace container metadata"),
+        }
+    }
+
+    async fn start(&self) -> Result<()> {
+        let state = self.state().await?;
+        if state == Some(true) {
+            return Ok(());
+        }
+        if state.is_none()
+            && let Err(error) = self.create().await
+        {
+            // The CLI and task worker can both try to create the workspace.
+            if self.state().await?.is_none() {
+                return Err(error);
+            }
+        }
+        control(&["start", &self.name]).await?;
+        Ok(())
+    }
+
+    async fn create(&self) -> Result<()> {
+        Self::check().await?;
+        let source = self
+            .workspaces
+            .to_str()
+            .context("Workspace path must be UTF-8")?;
         ensure!(
-            path.canonicalize()? == path,
-            "Project workspace must be a real directory"
+            !source.contains([',', '\n', '\r']),
+            "Workspace path contains a reserved character"
         );
-        Ok(path)
+        let mount = format!("type=bind,src={source},dst=/workspace,bind-propagation=rprivate");
+        let label = format!("{WORKSPACE_LABEL}={}", self.name);
+        let bind = std::env::var("OCTOPUS_SITE_BIND")
+            .map(|value| value.parse::<SocketAddrV4>())
+            .unwrap_or_else(|_| Ok(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
+            .context("OCTOPUS_SITE_BIND must be an IPv4 address and port")?;
+        let port = if bind.port() == 0 {
+            String::new()
+        } else {
+            bind.port().to_string()
+        };
+        let publish = format!("{}:{port}:{SITE_PORT}/tcp", bind.ip());
+        control(&[
+            "create",
+            "--name",
+            &self.name,
+            "--label",
+            &label,
+            "--pull=never",
+            "--network=private",
+            "--http-proxy=false",
+            "--userns=keep-id:uid=0,gid=0",
+            "--user=0:0",
+            "--pid=private",
+            "--ipc=private",
+            "--security-opt=no-new-privileges",
+            "--cgroups=disabled",
+            "--init",
+            "--restart=unless-stopped",
+            "--publish",
+            &publish,
+            "--workdir=/workspace",
+            "--mount",
+            &mount,
+            "--env=HOME=/root",
+            IMAGE,
+            "/bin/sh",
+            "-c",
+            START_WORKSPACE,
+        ])
+        .await?;
+        Ok(())
     }
 
     async fn remove(&self, name: &str) -> Result<()> {
@@ -170,6 +255,19 @@ impl Sandbox {
         );
         Ok(())
     }
+}
+
+async fn control(args: &[&str]) -> Result<String> {
+    let mut command = podman()?;
+    command.args(args);
+    let output = capture(command, CONTROL_LIMIT).await?;
+    ensure!(
+        output.status.success(),
+        "Podman {} failed: {}",
+        args[0],
+        output.text().trim_end()
+    );
+    Ok(output.stdout)
 }
 
 fn podman() -> Result<Command> {

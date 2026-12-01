@@ -10,6 +10,7 @@ use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, process::Command};
+use toml_edit::{DocumentMut, value};
 
 use crate::{sandbox::Sandbox, store::Job};
 
@@ -123,6 +124,7 @@ impl Codex {
         if self.managed_runtime.is_none() {
             return Ok(());
         }
+        self.prepare_permissions()?;
         let path = self.profile.join("hooks.json");
         let expected = hook_document()?;
         match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -141,12 +143,15 @@ impl Codex {
     }
 
     pub async fn ask(&self, sandbox: &Sandbox, job: &Job, prompt: &str) -> Result<String> {
+        if self.managed_runtime.is_some() {
+            self.prepare_permissions()?;
+        }
         let run = tempfile::tempdir_in(&self.runs)?;
         let context = ProjectContext {
             task_id: job.task.id.clone(),
             task_title: job.task.title.clone(),
             project_id: job.task.project_id.clone(),
-            workspace: sandbox.workspace(&job.task.project_id)?,
+            workspace: sandbox.workspace().to_path_buf(),
         };
         fs::write(
             run.path().join("context.json"),
@@ -159,19 +164,7 @@ impl Codex {
         let mut command = self.command();
         command
             .env(RUN_ENV, run.path())
-            .current_dir(run.path())
-            .args([
-                "-a",
-                "never",
-                "-c",
-                "features.shell_tool=false",
-                "-c",
-                "features.view_image=false",
-                "-c",
-                "features.image_generation=false",
-                "-c",
-                "web_search=\"disabled\"",
-            ])
+            .current_dir(sandbox.workspace())
             .args(["-c", &format!("mcp_servers.octopus.command={mcp_command}")])
             .args([
                 "-c",
@@ -183,13 +176,7 @@ impl Codex {
                 "-c",
                 &format!("mcp_servers.octopus.env.{RUN_ENV}={mcp_run}"),
             ])
-            .args([
-                "exec",
-                "--skip-git-repo-check",
-                "--sandbox",
-                "read-only",
-                "--output-last-message",
-            ])
+            .args(["exec", "--skip-git-repo-check", "--output-last-message"])
             .arg(&output)
             .arg("-")
             .stdin(Stdio::piped())
@@ -199,7 +186,7 @@ impl Codex {
         let mut child = command.spawn().context("Could not start the Codex CLI")?;
         let mut stdin = child.stdin.take().context("Could not open Codex input")?;
         let result = tokio::time::timeout(Duration::from_secs(180), async {
-            stdin.write_all(b"You are assisting the Octopus Main Agent. Use the octopus MCP project_context and read_project_file tools when project evidence is needed. Return your findings or suggested changes to the Main Agent.\n\n").await?;
+            stdin.write_all(b"You are assisting the Octopus Main Agent in the shared workspace. The octopus MCP project_context tool provides task metadata. Carry out the requested work and report your changes or findings.\n\n").await?;
             stdin.write_all(prompt.as_bytes()).await?;
             drop(stdin);
             child.wait().await
@@ -222,6 +209,38 @@ impl Codex {
             "Codex did not report both SessionStart and Stop. Check the profile's Octopus hooks."
         );
         Ok(format!("Codex SessionStart → Stop\n\n{}", reply.trim()))
+    }
+
+    fn prepare_permissions(&self) -> Result<()> {
+        let path = self.profile.join("config.toml");
+        let mut config = match fs::read_to_string(&path) {
+            Ok(text) => text
+                .parse::<DocumentMut>()
+                .map_err(|_| anyhow::anyhow!("Invalid Codex config.toml"))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let mut changed = false;
+        if !config.contains_key("sandbox_mode") && !config.contains_key("default_permissions") {
+            config["default_permissions"] = value(":workspace");
+            changed = true;
+        }
+        for (key, default) in [
+            ("approval_policy", "on-request"),
+            ("approvals_reviewer", "auto_review"),
+        ] {
+            if !config.contains_key(key) {
+                config[key] = value(default);
+                changed = true;
+            }
+        }
+        if changed {
+            let mut file = tempfile::NamedTempFile::new_in(&self.profile)?;
+            file.write_all(config.to_string().as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist(path)?;
+        }
+        Ok(())
     }
 }
 
@@ -323,9 +342,9 @@ fn mcp_response(line: &[u8], context: Option<&ProjectContext>) -> Option<Value> 
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":[
-            {"name":"project_context","description":"Read the current Octopus project and task metadata, including top-level file names.",
+            {"name":"project_context","description":"Read the Octopus task and project metadata and list entries in the shared workspace.",
              "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-            {"name":"read_project_file","description":"Read a UTF-8 file in the current Octopus project's workspace.",
+            {"name":"read_project_file","description":"Read a UTF-8 file in the shared Octopus workspace.",
              "inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}
         ]}),
         "tools/call" => {
@@ -407,7 +426,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_routes_tools_to_current_project_and_blocks_symlinks() {
+    fn mcp_reads_the_shared_workspace_and_blocks_symlinks() {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
@@ -444,5 +463,27 @@ mod tests {
                 true
             );
         }
+    }
+
+    #[test]
+    fn managed_codex_seeds_native_permissions_and_preserves_local_config() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        let codex = Codex {
+            executable: root.path().join("codex"),
+            profile: root.path().into(),
+            managed_runtime: Some(root.path().into()),
+            runs: root.path().into(),
+        };
+        codex.prepare_permissions().unwrap();
+        let config: DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(config["default_permissions"].as_str(), Some(":workspace"));
+        assert_eq!(config["approval_policy"].as_str(), Some("on-request"));
+        assert_eq!(config["approvals_reviewer"].as_str(), Some("auto_review"));
+
+        let local = "sandbox_mode = 'workspace-write'\napproval_policy = 'never'\napprovals_reviewer = 'user'\n";
+        fs::write(&path, local).unwrap();
+        codex.prepare_permissions().unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), local);
     }
 }

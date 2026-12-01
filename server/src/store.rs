@@ -431,12 +431,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn track_container(&self, name: &str, task: &str) -> Result<()> {
-        self.db()?
-            .execute("INSERT INTO sandboxes VALUES (?1, ?2)", params![name, task])?;
-        Ok(())
-    }
-
     pub fn retire_container(&self, name: &str) -> Result<()> {
         self.db()?
             .execute("DELETE FROM sandboxes WHERE name=?1", [name])?;

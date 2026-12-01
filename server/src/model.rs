@@ -261,12 +261,16 @@ impl Backend {
             if tools.workspace {
                 declarations.push(tool_definition(
                     "workspace_command",
-                    "Run a command in the current project's isolated Debian workspace.",
+                    "Run a command in the shared Debian workspace.",
                     "command",
                 ));
             }
             if tools.codex {
-                declarations.push(tool_definition(codex::TOOL, "Ask Codex to investigate a coding task in the current project and return findings or suggested changes.", "prompt"));
+                declarations.push(tool_definition(
+                    codex::TOOL,
+                    "Delegate a coding task to Codex in the shared workspace and get its results.",
+                    "prompt",
+                ));
             }
             if tools.web_search && self.kind == ProviderKind::OpenRouter && remaining > 0 {
                 declarations.push(json!({"type":"openrouter:web_search"}));
@@ -545,9 +549,7 @@ pub async fn execute(
             "Workspace commands are disabled for this Agent"
         );
         let message = job.history.last().context("Command input is unavailable")?;
-        return sandbox
-            .run(store, &job.task.id, &job.task.project_id, &message.text)
-            .await;
+        return sandbox.run(&message.text).await;
     }
 
     let label = job.provider.label();
@@ -620,12 +622,7 @@ pub async fn execute(
         messages.push(reply.assistant);
         for call in reply.calls {
             let (label, result) = match &call.action {
-                ToolAction::Command(shell) => (
-                    format!("$ {shell}"),
-                    sandbox
-                        .run(store, &job.task.id, &job.task.project_id, shell)
-                        .await,
-                ),
+                ToolAction::Command(shell) => (format!("$ {shell}"), sandbox.run(shell).await),
                 ToolAction::Codex(prompt) => (
                     "Codex".into(),
                     codex
