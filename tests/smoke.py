@@ -16,6 +16,14 @@ from uuid import uuid4
 
 
 class ModelFixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ("/host-check", "http://octopus-proxy.invalid/host-check"):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Reached host loopback")
+
     def do_POST(self):
         assert self.path == "/api/chat"
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -48,6 +56,7 @@ def check(binary, sandbox):
                    OCTOPUS_MODEL="fixture", OCTOPUS_OLLAMA_URL=f"http://127.0.0.1:{model.server_port}")
         env.pop("OCTOPUS_PROVIDER", None)
         env.pop("OCTOPUS_OPENROUTER_API_KEY", None)
+        env.pop("OCTOPUS_SANDBOX_PROXY", None)
 
         def start():
             runtime = subprocess.Popen([binary, "serve"], env=env, stdout=subprocess.PIPE, text=True)
@@ -149,11 +158,14 @@ def check(binary, sandbox):
                 status = workspace_control("start")
                 address = next(line.split()[1] for line in status.splitlines() if line.startswith("Site: "))
                 site_ready(address)
+                assert command("readlink /proc/self/ns/net") != os.readlink("/proc/self/ns/net")
+                assert command(f"busybox wget -Y off -qO- http://host.containers.internal:{model.server_port}/host-check") == "Reached host loopback"
 
             runtime.terminate()
             assert runtime.wait(timeout=20) == 0
             if sandbox:
                 site_ready(address)
+                env["OCTOPUS_SANDBOX_PROXY"] = f"http://127.0.0.1:{model.server_port}"
             env.update(OCTOPUS_PROVIDER="openrouter", OCTOPUS_OPENROUTER_API_KEY="fixture-key")
             runtime, origin = start()
             assert request("/api/v1/tasks/" + task["id"])["task"]["status"] == "completed"
@@ -174,8 +186,9 @@ def check(binary, sandbox):
             print("Verified task lifecycle, Ollama, legacy data migration, and per-Agent provider selection.")
             if sandbox:
                 assert command("set -eu; command -v busybox >/dev/null; cat proof") == "shared"
+                assert command("busybox wget -qO- http://octopus-proxy.invalid/host-check") == "Reached host loopback"
                 command("set -eu; apt-get -qq purge -y busybox; ! command -v busybox")
-                print("Verified global Podman workspace, host storage, APT install/purge, and persistent site.")
+                print("Verified global Podman workspace, host storage, APT install/purge, persistent site, and host loopback proxy.")
         finally:
             runtime.terminate()
             runtime.wait(timeout=20)

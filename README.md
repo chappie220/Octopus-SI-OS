@@ -122,7 +122,7 @@ export OCTOPUS_TELEGRAM_MODE=home
 
 Alpine 安装 `podman crun shadow-uidmap fuse-overlayfs catatonit`，Debian 或 Ubuntu
 安装 `podman crun uidmap fuse-overlayfs catatonit`。按 Podman 版本安装 rootless 网络助手，
-Podman 5 及以上用 `passt`，Podman 4 通常用 `slirp4netns`。给运行用户分配 subordinate UID/GID，
+Podman 5.3 及以上用支持 `--map-host-loopback` 的 `passt`，旧版用 `slirp4netns`。给运行用户分配 subordinate UID/GID，
 并配置该用户可写的 `XDG_RUNTIME_DIR`。在同一个用户会话中预拉取镜像。
 
 ```sh
@@ -139,6 +139,27 @@ podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
 在客户端的 **Agents** 中新建 Agent 并启用 **Allow workspace commands**，
 然后在 **Tasks** 中选择这个 Agent。**Run as a shell command** 用于明确执行
 用户输入的命令。普通聊天也可以在已授权的 Agent 中调用工作区工具。
+
+### 连接宿主机代理
+
+容器使用独立的网络命名空间。容器内访问 `host.containers.internal` 可以连接宿主上监听
+IPv4 回环地址的服务，例如 `http://host.containers.internal:7890`。
+在 Octopus 服务进程的环境中设置以下变量，工作区命令及其子进程就会收到标准的代理环境变量，
+包括 APT 使用的 `http_proxy` 和 `https_proxy`。
+
+```sh
+export OCTOPUS_SANDBOX_PROXY=http://127.0.0.1:7890
+```
+
+设置值也可以使用 `host.containers.internal`。容器内的 `localhost` 仍指容器自身。
+升级后，用运行 Octopus 的同一用户执行 `./octopus sandbox stop` 和
+`./octopus sandbox start`，让已创建的容器应用新的网络配置并保留已安装的软件。
+更改代理地址后，将变量更新到 Octopus 的启动配置并重启服务。
+
+在忽略 `CONTAINERS_CONF_OVERRIDE` 的旧版 Podman（如 Debian 12 的 4.3）上，已有的
+slirp4netns 容器需要在该用户的 `~/.config/containers/containers.conf` 的 `[engine]` 下
+将 `"allow_host_loopback=true"` 加入 `network_cmd_options`，再重启容器。如果旧容器的
+`host.containers.internal` 仍指向宿主网卡，用 `http://10.0.2.2:7890` 作为代理地址。
 
 ### 在沙盒里运行站点
 

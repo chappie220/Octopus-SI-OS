@@ -1,10 +1,12 @@
-use std::io;
+use std::fs;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use reqwest::Url;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -18,6 +20,14 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(630);
 const CONTROL_LIMIT: Duration = Duration::from_secs(15);
 const SITE_PORT: &str = "8080";
 const WORKSPACE_LABEL: &str = "io.octopus.workspace";
+const HOST_ALIAS: &str = "host.containers.internal";
+const NO_PROXY: &str = "localhost,127.0.0.1,::1,host.containers.internal";
+const PASTA_LOOPBACK: &str = "\
+    [containers]\nhost_containers_internal_ip = \"169.254.1.2\"\n\
+    [network]\npasta_options = [{append = true}, \"--map-host-loopback\", \"169.254.1.2\"]\n";
+const SLIRP_LOOPBACK: &str = "\
+    [containers]\nhost_containers_internal_ip = \"10.0.2.2\"\n\
+    [engine]\nnetwork_cmd_options = [\"allow_host_loopback=true\"]\n";
 const START_WORKSPACE: &str = "\
     if [ -f .octopus/start-sites.sh ]; then\n\
         /bin/sh .octopus/start-sites.sh >> .octopus/sites.log 2>&1 </dev/null &\n\
@@ -91,10 +101,30 @@ impl Sandbox {
     }
 
     pub async fn run(&self, shell: &str) -> Result<String> {
+        let proxy = match std::env::var("OCTOPUS_SANDBOX_PROXY") {
+            Ok(value) if !value.is_empty() => Some(proxy_url(&value)?),
+            Ok(_) | Err(std::env::VarError::NotPresent) => None,
+            Err(_) => bail!("OCTOPUS_SANDBOX_PROXY must be UTF-8"),
+        };
         self.start().await?;
         let mut command = podman()?;
+        command.arg("exec");
+        if let Some(url) = proxy {
+            for key in [
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+            ] {
+                command.env(key, url.as_str()).args(["--env", key]);
+            }
+            for key in ["no_proxy", "NO_PROXY"] {
+                command.env(key, NO_PROXY).args(["--env", key]);
+            }
+        }
         command.args([
-            "exec",
             &self.name,
             "/usr/bin/timeout",
             "--kill-after=5s",
@@ -173,19 +203,64 @@ impl Sandbox {
         if state == Some(true) {
             return Ok(());
         }
+        let version = control(&["version", "--format", "{{.Client.Version}}"]).await?;
+        let mut parts = version.trim().split('.');
+        let major: u32 = parts.next().context("Missing Podman version")?.parse()?;
+        let minor: u32 = parts
+            .next()
+            .context("Missing Podman minor version")?
+            .parse()?;
+        let mut pasta = (major, minor) >= (5, 3);
+        if state.is_some() {
+            let mode = control(&[
+                "container",
+                "inspect",
+                "--format",
+                "{{.HostConfig.NetworkMode}}",
+                &self.name,
+            ])
+            .await?;
+            match mode.trim().split(':').next() {
+                Some("pasta") => pasta = true,
+                Some("slirp4netns") => pasta = false,
+                _ => {}
+            }
+        }
         if state.is_none()
-            && let Err(error) = self.create().await
+            && let Err(error) = self.create(pasta).await
         {
             // The CLI and task worker can both try to create the workspace.
             if self.state().await?.is_none() {
                 return Err(error);
             }
         }
-        control(&["start", &self.name]).await?;
+        let config = self.workspaces.with_file_name("podman-network.conf");
+        let content = if pasta {
+            PASTA_LOOPBACK
+        } else {
+            SLIRP_LOOPBACK
+        };
+        if fs::read_to_string(&config).ok().as_deref() != Some(content) {
+            let mut temp = tempfile::NamedTempFile::new_in(
+                config.parent().context("Missing Octopus data directory")?,
+            )?;
+            temp.write_all(content.as_bytes())?;
+            temp.persist(&config)?;
+        }
+        let mut command = podman()?;
+        command
+            .env("CONTAINERS_CONF_OVERRIDE", config)
+            .args(["start", &self.name]);
+        let output = capture(command, CONTROL_LIMIT).await?;
+        ensure!(
+            output.status.success(),
+            "Podman start failed: {}",
+            output.text().trim_end()
+        );
         Ok(())
     }
 
-    async fn create(&self) -> Result<()> {
+    async fn create(&self, pasta: bool) -> Result<()> {
         Self::check().await?;
         let source = self
             .workspaces
@@ -207,16 +282,14 @@ impl Sandbox {
             bind.port().to_string()
         };
         let publish = format!("{}:{port}:{SITE_PORT}/tcp", bind.ip());
-        control(&[
+        let mut args = vec![
             "create",
             "--name",
             &self.name,
             "--label",
             &label,
             "--pull=never",
-            "--network=private",
             "--http-proxy=false",
-            "--userns=keep-id:uid=0,gid=0",
             "--user=0:0",
             "--pid=private",
             "--ipc=private",
@@ -230,12 +303,19 @@ impl Sandbox {
             "--mount",
             &mount,
             "--env=HOME=/root",
-            IMAGE,
-            "/bin/sh",
-            "-c",
-            START_WORKSPACE,
-        ])
-        .await?;
+        ];
+        if pasta {
+            args.extend(["--network=pasta", "--userns=keep-id:uid=0,gid=0"]);
+        } else {
+            // Older Podman inserts a zero-sized GID map for keep-id:gid=0.
+            args.extend([
+                "--network=slirp4netns:cidr=10.0.2.0/24,allow_host_loopback=true",
+                "--add-host=host.containers.internal:10.0.2.2",
+                "--userns=",
+            ]);
+        }
+        args.extend([IMAGE, "/bin/sh", "-c", START_WORKSPACE]);
+        control(&args).await?;
         Ok(())
     }
 
@@ -255,6 +335,19 @@ impl Sandbox {
         );
         Ok(())
     }
+}
+
+fn proxy_url(value: &str) -> Result<Url> {
+    let mut url = Url::parse(value).context("Invalid OCTOPUS_SANDBOX_PROXY URL")?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") && url.host().is_some(),
+        "OCTOPUS_SANDBOX_PROXY must be an HTTP, HTTPS, or SOCKS5 proxy URL"
+    );
+    if matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
+        url.set_host(Some(HOST_ALIAS))
+            .context("Invalid container host alias")?;
+    }
+    Ok(url)
 }
 
 async fn control(args: &[&str]) -> Result<String> {
