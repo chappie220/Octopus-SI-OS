@@ -108,7 +108,7 @@ impl Sandbox {
         };
         self.start().await?;
         let mut command = podman()?;
-        command.arg("exec");
+        command.args(["exec", "--env=SHELL=/bin/bash"]);
         if let Some(url) = proxy {
             for key in [
                 "http_proxy",
@@ -129,7 +129,7 @@ impl Sandbox {
             "/usr/bin/timeout",
             "--kill-after=5s",
             "600s",
-            "/bin/sh",
+            "/bin/bash",
             "-c",
             shell,
         ]);

@@ -132,7 +132,7 @@ podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
 
 所有 Agent 的工作区命令共用一个长期运行的 Debian Slim 容器。容器可联网，内部的 root
 映射到运行 Octopus 的宿主普通用户。可以用 `apt-get update`、`apt-get install` 和
-`apt-get purge` 管理软件，安装结果随容器保留。命令从 `/workspace` 开始执行，最长
+`apt-get purge` 管理软件，安装结果随容器保留。命令默认在 `/workspace` 用 Bash 执行，最长
 10 分钟。`/workspace` 可写挂载宿主机的 `$OCTOPUS_DATA/workspaces/`，旧项目目录
 保留在该目录下。文件与宿主机即时共享。
 

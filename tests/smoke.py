@@ -142,6 +142,7 @@ def check(binary, sandbox):
                     assert request("/api/v1/tasks", job)["status"] == "queued"
                     return settled(job["id"], timeout=timeout)[-1]["text"].strip()
 
+                assert command('set -e; test "$SHELL" = /bin/bash; words=(default bash); printf "%s" "${words[1]}"') == "bash"
                 command("set -eu; test $(id -u) -eq 0; . /etc/os-release; test \"$ID\" = debian; "
                         "test ! -e /run/podman/podman.sock; test \"$(pwd)\" = /workspace; "
                         "test \"$(cat host-proof)\" = from-host; printf shared > proof; "
