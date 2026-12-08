@@ -26,6 +26,11 @@
       "models": {
         "reduce": "intersection",
         "default": [
+          "gpt-6-luna",
+          "gpt-6-sol",
+          "gpt-6-astra",
+          "gpt-5.6-luna",
+          "gpt-5.6-luna-pro",
           "gpt-5.4",
           "gpt-5.4-mini",
           "gpt-5.4-nano",
@@ -50,7 +55,8 @@
       "low",
       "medium",
       "high",
-      "xhigh"
+      "xhigh",
+      "max"
     ],
     "private_config": {
       "instruction_artifacts": [],
@@ -2422,6 +2428,46 @@
       },
       "model_catalog": [
         {
+          "model": "gpt-6-luna",
+          "display_name": "GPT 6 Luna",
+          "description": "GPT 6 Luna through OpenAI API.",
+          "context_window": 1050000,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "output_modalities": [
+            "text"
+          ],
+          "supports_tools": true,
+          "supports_reasoning": true,
+          "default_reasoning_effort": "medium",
+          "supported_reasoning_efforts": [
+            {
+              "effort": "low",
+              "description": "Fast responses with lighter reasoning"
+            },
+            {
+              "effort": "medium",
+              "description": "Balances speed and reasoning depth for everyday tasks"
+            },
+            {
+              "effort": "high",
+              "description": "Greater reasoning depth for complex problems"
+            },
+            {
+              "effort": "xhigh",
+              "description": "Extra high reasoning depth for complex problems"
+            },
+            {
+              "effort": "max",
+              "description": "Maximum reasoning depth for the hardest problems"
+            }
+          ],
+          "show_in_picker": true,
+          "is_default": true
+        },
+        {
           "model": "gpt-5.4",
           "display_name": "GPT-5.4",
           "description": "OpenAI flagship reasoning and coding model via OpenAI API.",
@@ -2658,7 +2704,7 @@
           "default_reasoning_effort": "",
           "supported_reasoning_efforts": [],
           "show_in_picker": true,
-          "is_default": true
+          "is_default": false
         },
         {
           "model": "gpt-4.1-mini",
@@ -2808,14 +2854,15 @@
         "max_limit": 100,
         "include_hidden": false
       },
-      "model": "gpt-4.1",
-      "reasoning_effort": "",
+      "model": "gpt-6-luna",
+      "reasoning_effort": "medium",
       "reasoning_effort_map": {
         "none": "none",
         "low": "low",
         "medium": "medium",
         "high": "high",
-        "xhigh": "xhigh"
+        "xhigh": "xhigh",
+        "max": "max"
       },
       "reasoning_summary": "auto",
       "private_thread_cold_start": "resume_compatible",

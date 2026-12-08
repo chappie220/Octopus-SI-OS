@@ -3354,7 +3354,7 @@ mod tests {
         .unwrap();
         let driver = WorldProviderInterfaceDriver::from_descriptor(&descriptor).unwrap();
         driver.validate_retry_budget(5).unwrap();
-        assert_eq!(driver.config.resolve_provider_model().unwrap(), "gpt-4.1");
+        assert_eq!(driver.config.resolve_provider_model().unwrap(), "gpt-6-luna");
         assert!(driver.config.request.stream);
         assert_eq!(
             driver.config.endpoint.as_str(),

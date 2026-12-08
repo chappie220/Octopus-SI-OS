@@ -32,6 +32,11 @@
       "reason": "Lets explicitly connected tasks receive Telegram events and reply as a bot."
     },
     {
+      "package_id": "world_provider_codex",
+      "selection": "included",
+      "reason": "Provides checked input intake (system_service_input) required by Octopus Home."
+    },
+    {
       "package_id": "driver.browser_session",
       "selection": "included",
       "reason": "Package dependency of Octopus Home."
@@ -76,8 +81,8 @@
     "selection": "included",
     "home": {
       "provider_interface_id": "world_provider_openai_chat",
-      "default_model": "gpt-4.1",
-      "default_reasoning_effort": "",
+      "default_model": "gpt-6-luna",
+      "default_reasoning_effort": "medium",
       "worker_interface_id": "system_worker_operator_home",
       "context_artifact_bindings": [],
       "selected_worker_environment_kinds": [

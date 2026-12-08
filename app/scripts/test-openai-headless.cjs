@@ -35,9 +35,9 @@ test("native Rust OpenAI API provider and headless pack are self-contained and p
   assert.equal(descriptor.interface_driver_config.transport.base_url, "https://api.openai.com/v1");
   assert.equal(descriptor.interface_driver_config.transport.base_url_env, "OCTOPUS_PROVIDER_OPENAI_API_BASE_URL");
   assert.equal(descriptor.interface_driver_config.transport.auth_env_key, "OCTOPUS_PROVIDER_OPENAI_API_KEY");
-  assert.equal(descriptor.interface_driver_config.private_config.model, "gpt-4.1");
+  assert.equal(descriptor.interface_driver_config.private_config.model, "gpt-6-luna");
   assert.equal(descriptor.interface_driver_config.private_config.model_env, "OCTOPUS_PROVIDER_OPENAI_API_MODEL");
-  assert.ok(descriptor.interface_policy.variables.models.default.includes("gpt-4.1"));
+  assert.ok(descriptor.interface_policy.variables.models.default.includes("gpt-6-luna"));
   assert.ok(descriptor.interface_policy.variables.models.default.includes("*"));
 
   const proc = life.processes[0];
@@ -59,8 +59,8 @@ test("native Rust OpenAI API provider and headless pack are self-contained and p
 
   assert.equal(pack.id, "openai-headless");
   assert.equal(pack.workspace_setup.home.provider_interface_id, "world_provider_openai_chat");
-  assert.equal(pack.workspace_setup.home.default_model, "gpt-4.1");
-  assert.ok(!pack.components.some((c) => c.package_id === "world_provider_codex"));
+  assert.equal(pack.workspace_setup.home.default_model, "gpt-6-luna");
+  assert.ok(pack.components.some((c) => c.package_id === "world_provider_codex"));
   const included = new Set(pack.components.map((c) => c.package_id));
   for (const component of pack.components) {
     const manifest = readJson(`app/distribution/local-packages/packages/${component.package_id}.json`);

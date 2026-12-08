@@ -24,8 +24,8 @@ OCTOPUS_PROVIDER_OPENAI_API_KEY=sk-...
 # Optional: Custom OpenAI-compatible Base URL (defaults to https://api.openai.com/v1)
 # OCTOPUS_PROVIDER_OPENAI_API_BASE_URL=https://api.openai.com/v1
 
-# Optional: Override default model ID (defaults to gpt-4.1)
-# OCTOPUS_PROVIDER_OPENAI_API_MODEL=gpt-4.1
+# Optional: Override default model ID (defaults to gpt-6-luna)
+# OCTOPUS_PROVIDER_OPENAI_API_MODEL=gpt-6-luna
 ```
 
 Initialize a new Home with the native OpenAI API headless pack:
@@ -34,7 +34,7 @@ Initialize a new Home with the native OpenAI API headless pack:
 ./octopus setup --non-interactive --home /path/to/home \
   --pack openai-headless \
   --workspace-name Octopus --project-name Default \
-  --model gpt-4.1 --effort ""
+  --model gpt-6-luna --effort medium
 ```
 
 ---
