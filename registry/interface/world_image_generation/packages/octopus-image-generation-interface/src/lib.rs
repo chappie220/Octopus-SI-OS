@@ -1,3 +1,5 @@
+mod proxy;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::net::IpAddr;
@@ -39,6 +41,7 @@ const INTERRUPTED_CALL: &str = "Octopus stopped while the image service was crea
 struct ImageGenerationProcess {
     transport: ImageTransport,
     client: Client,
+    _proxy_guard: Option<Arc<proxy::ProxyGuard>>,
 }
 
 #[derive(Clone)]
@@ -642,13 +645,19 @@ async fn run_image_generation_interface_life(ctx: InterfaceLiftContext) -> Resul
     let catalog = load_catalog(&ctx.interface_dir, &config)?;
     let transport = load_transport(&descriptor, &ctx.interface, &config)?;
     let timeout = transport_timeout(&descriptor, &ctx.interface)?;
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
+    let (client_builder, proxy_guard) = proxy::configure_reqwest_client_builder(
+        Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none()),
+    )?;
+    let client = client_builder
         .build()
         .map_err(|error| format!("image interface HTTP client build failed: {error}"))?;
-    let process = ImageGenerationProcess { transport, client };
+    let process = ImageGenerationProcess {
+        transport,
+        client,
+        _proxy_guard: proxy_guard,
+    };
     let output_root = ctx.interface_var_dir().join("operation-results");
     let journal = CallJournal {
         root: ctx.interface_var_dir().join("operation-calls"),

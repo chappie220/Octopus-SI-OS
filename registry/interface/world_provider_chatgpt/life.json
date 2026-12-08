@@ -33,7 +33,15 @@
         "ALL_PROXY",
         "NO_PROXY",
         "OCTOPUS_MACHINE_CODEX_AUTH_FILE",
-        "OCTOPUS_MACHINE_CODEX_AUTH_LOCK_FILE"
+        "OCTOPUS_MACHINE_CODEX_AUTH_LOCK_FILE",
+        "WS_PROXY",
+        "WSS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "ws_proxy",
+        "wss_proxy",
+        "all_proxy",
+        "no_proxy"
       ],
       "authority": {
         "read_root_slots": [

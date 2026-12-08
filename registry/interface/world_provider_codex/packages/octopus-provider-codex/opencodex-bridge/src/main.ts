@@ -1,4 +1,5 @@
 import { createProviderAdapter, supportsAdapter } from "./adapters.ts";
+import { proxyFetch } from "./proxy.ts";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { ANTIGRAVITY_ACCOUNT_PROVIDER, closeAntigravityConversations, AntigravityAccountError, antigravityAccountStatus, antigravityLogin, antigravityLogout, type AntigravityAccountConfig } from "./antigravity-acp.ts";
@@ -902,7 +903,7 @@ async function upstreamAttempt(
     if (target.origin !== declared.origin) throw new Error("adapter target escaped the declared provider origin");
     upstream = adapter.fetchResponse
       ? await adapter.fetchResponse(built, { abortSignal: abort.signal, stream: parsed.stream, returnRawErrors: true })
-      : await fetch(target, {
+      : await proxyFetch(target, {
         method: built.method,
         headers: built.headers,
         body: built.body,

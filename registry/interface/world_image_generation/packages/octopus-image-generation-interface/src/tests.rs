@@ -99,6 +99,7 @@ fn process(endpoint: reqwest::Url, auth: Option<ImageAuth>) -> ImageGenerationPr
             max_response_bytes: 4096,
         },
         client: Client::new(),
+        _proxy_guard: None,
     }
 }
 

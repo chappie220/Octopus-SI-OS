@@ -12,6 +12,7 @@ mod client_context;
 mod handoff;
 mod life;
 mod protocol;
+mod proxy;
 mod state;
 mod wire;
 

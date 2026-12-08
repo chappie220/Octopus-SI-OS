@@ -9,9 +9,30 @@
         "max_payload_bytes": 268435456
       },
       "args": [],
-      "inherit_env": ["HOME", "PATH"],
+      "inherit_env": [
+        "HOME",
+        "PATH",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "WS_PROXY",
+        "WSS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "ws_proxy",
+        "wss_proxy",
+        "all_proxy",
+        "no_proxy"
+      ],
       "authority": {
-        "read_root_slots": ["registry_interface_root", "registry_tool_root", "registry_worker_environment_kind_root", "repo_root", "worktree_root"],
+        "read_root_slots": [
+          "registry_interface_root",
+          "registry_tool_root",
+          "registry_worker_environment_kind_root",
+          "repo_root",
+          "worktree_root"
+        ],
         "write_root_slots": [
           "interface_local_ipc_root",
           "repo_root",
@@ -35,7 +56,10 @@
         ],
         "read_paths": [],
         "write_paths": [],
-        "executable_paths": ["target/debug/octopus-coder-exec-tool", "target/debug/octopus-coder-fs-tool"],
+        "executable_paths": [
+          "target/debug/octopus-coder-exec-tool",
+          "target/debug/octopus-coder-fs-tool"
+        ],
         "executable_commands": [
           "git"
         ],
@@ -48,8 +72,20 @@
         "allow_local_ipc": true,
         "allow_sandbox_delegation": true
       },
-      "coordinate_root_slots": ["interface_local_ipc_root", "interface_life_install_root", "registry_interface_root", "registry_tool_root", "registry_worker_environment_kind_root", "repo_root", "worktree_root"],
-      "read_handles": ["ledger", "ledger_index", "blobs"]
+      "coordinate_root_slots": [
+        "interface_local_ipc_root",
+        "interface_life_install_root",
+        "registry_interface_root",
+        "registry_tool_root",
+        "registry_worker_environment_kind_root",
+        "repo_root",
+        "worktree_root"
+      ],
+      "read_handles": [
+        "ledger",
+        "ledger_index",
+        "blobs"
+      ]
     }
   ]
 }

@@ -170,6 +170,17 @@ class SlackContractTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://ambient.invalid:8080", "HTTPS_PROXY": "http://ambient.invalid:8080", "OCTOPUS_SLACK_PROXY": ""}, clear=False):
             api = SlackApi(self.config, ["xoxb-" + "a" * 32], "xapp-" + "b" * 32)
             self.assertEqual(api.proxy_url, "")
+        self.assertEqual(validate_proxy_url("socks5h://127.0.0.1:1080"), "socks5h://127.0.0.1:1080")
+        with mock.patch.dict(os.environ, {"ALL_PROXY": "socks5h://127.0.0.1:1080", "NO_PROXY": ""}, clear=False):
+            os.environ.pop("OCTOPUS_SLACK_PROXY", None)
+            os.environ.pop("HTTPS_PROXY", None)
+            os.environ.pop("https_proxy", None)
+            api = SlackApi(self.config, ["xoxb-" + "a" * 32], "xapp-" + "b" * 32)
+            self.assertEqual(api.proxy_url, "socks5h://127.0.0.1:1080")
+        with mock.patch.dict(os.environ, {"WSS_PROXY": "https://wss-proxy.example:8443", "NO_PROXY": ""}, clear=False):
+            os.environ.pop("OCTOPUS_SLACK_PROXY", None)
+            ws = WebSocket("wss://wss-primary.slack.com/link/", 1000, 1024)
+            self.assertEqual(ws.proxy_url, "https://wss-proxy.example:8443")
 
     def test_remote_refusal_body_is_reduced_to_digest_evidence(self):
         api = SlackApi(self.config, ["xoxb-" + "a" * 32], "xapp-" + "b" * 32)

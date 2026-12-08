@@ -1,5 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { proxyFetch } from "./proxy.ts";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -143,7 +144,7 @@ async function install(directory: string, signal: AbortSignal | undefined, progr
   const source = asset();
   progress(`Downloading Google's Antigravity ACP server ${release.version}`);
   const timeout = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-  const response = await fetch(source.url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: "error" });
+  const response = await proxyFetch(new URL(source.url), { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: "error" });
   if (!response.ok) throw new AntigravityAccountError("download_failed", `Google's Antigravity ACP server download answered HTTP ${response.status}.`);
   const archive = Buffer.from(await response.arrayBuffer());
   if (archive.length !== source.archive_bytes || createHash("sha256").update(archive).digest("hex") !== source.sha256) {
@@ -182,7 +183,11 @@ function environment(paths: ReturnType<typeof layout>, turn: string): Record<str
     BROWSER: "/usr/bin/true",
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
     LANG: process.env.LANG ?? "en_US.UTF-8",
-    ...Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE"].flatMap(name => process.env[name] ? [[name, process.env[name]!]] : [])),
+    ...Object.fromEntries([
+      "HTTP_PROXY", "HTTPS_PROXY", "WS_PROXY", "WSS_PROXY", "ALL_PROXY", "NO_PROXY",
+      "http_proxy", "https_proxy", "ws_proxy", "wss_proxy", "all_proxy", "no_proxy",
+      "SSL_CERT_FILE",
+    ].flatMap(name => process.env[name] ? [[name, process.env[name]!]] : [])),
   };
 }
 

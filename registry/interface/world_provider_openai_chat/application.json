@@ -1,0 +1,39 @@
+{
+  "schema_version": 3,
+  "id": "world_provider_openai_chat",
+  "name": "OpenAI API (Native)",
+  "description": "Direct native Rust OpenAI API and OpenAI-compatible Chat Completions provider without Codex or Bun dependencies.",
+  "category": "provider",
+  "developer": "OpenAI",
+  "version": "1.0.0",
+  "icon": "sparkles",
+  "logo": "application-logo.svg",
+  "interfaces": [
+    "world_provider_openai_chat"
+  ],
+  "setup": {
+    "fields": [
+      {
+        "interface": "world_provider_openai_chat",
+        "pointer": "/interface_driver_config/transport/auth_env_key",
+        "label": "OpenAI API key",
+        "kind": "secret",
+        "required": true
+      },
+      {
+        "interface": "world_provider_openai_chat",
+        "pointer": "/interface_driver_config/transport/base_url_env",
+        "label": "Custom Base URL (optional, defaults to https://api.openai.com/v1)",
+        "kind": "url",
+        "required": false
+      },
+      {
+        "interface": "world_provider_openai_chat",
+        "pointer": "/interface_driver_config/private_config/model_env",
+        "label": "Custom Model ID (optional override)",
+        "kind": "text",
+        "required": false
+      }
+    ]
+  }
+}

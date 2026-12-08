@@ -31,7 +31,15 @@
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "ALL_PROXY",
-        "NO_PROXY"
+        "NO_PROXY",
+        "WS_PROXY",
+        "WSS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "ws_proxy",
+        "wss_proxy",
+        "all_proxy",
+        "no_proxy"
       ],
       "authority": {
         "read_root_slots": [

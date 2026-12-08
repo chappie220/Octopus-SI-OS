@@ -29,6 +29,9 @@ use crate::state::BlockedRequest;
 use crate::state::BlockedRequestArgs;
 use crate::state::NetworkProxyState;
 use crate::upstream::UpstreamClient;
+use crate::upstream::UpstreamProxy;
+use crate::upstream::UpstreamProxyScheme;
+use crate::upstream::dial_through_upstream_proxy;
 use crate::upstream::proxy_for_connect;
 use anyhow::Context as _;
 use anyhow::Result;
@@ -58,7 +61,6 @@ use rama_http_backend::server::HttpServer;
 use rama_http_backend::server::layer::upgrade::UpgradeLayer;
 use rama_http_backend::server::layer::upgrade::Upgraded;
 use rama_net::Protocol;
-use rama_net::address::ProxyAddress;
 use rama_net::client::ConnectorService;
 use rama_net::client::EstablishedClientConnection;
 use rama_net::http::RequestContext;
@@ -381,15 +383,18 @@ async fn http_connect_proxy(upgraded: Upgraded) -> Result<(), Infallible> {
         }
     };
 
+    let target_host = normalize_host(&target.host.to_string());
     let proxy = if allow_upstream_proxy {
-        proxy_for_connect()
+        proxy_for_connect(&target_host, target.port)
     } else {
         None
     };
     match proxy.as_ref() {
         Some(proxy) => info!(
             "CONNECT route selected (host={}, port={}, route=upstream_proxy, proxy={})",
-            target.host, target.port, proxy.address
+            target.host,
+            target.port,
+            proxy.display_target()
         ),
         None => info!(
             "CONNECT route selected (host={}, port={}, route=direct)",
@@ -405,7 +410,7 @@ async fn http_connect_proxy(upgraded: Upgraded) -> Result<(), Infallible> {
 
 async fn forward_connect_tunnel(
     upgraded: Upgraded,
-    proxy: Option<ProxyAddress>,
+    proxy: Option<UpstreamProxy>,
     app_state: Arc<NetworkProxyState>,
 ) -> Result<(), BoxError> {
     let authority = upgraded
@@ -414,9 +419,56 @@ async fn forward_connect_tunnel(
         .map(|target| target.0.clone())
         .ok_or_else(|| OpaqueError::from_display("missing forward authority").into_boxed())?;
 
+    if let Some(upstream_proxy) = proxy.as_ref()
+        && upstream_proxy.scheme != UpstreamProxyScheme::Http
+    {
+        let host = authority
+            .host
+            .to_string()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        info!("CONNECT upstream tunnel dial started (target={authority})");
+        let connect_started_at = Instant::now();
+        let target = match dial_through_upstream_proxy(upstream_proxy, &host, authority.port).await {
+            Ok(stream) => {
+                info!(
+                    "CONNECT upstream tunnel established (target={authority}, elapsed_ms={})",
+                    connect_started_at.elapsed().as_millis()
+                );
+                stream
+            }
+            Err(err) => {
+                warn!(
+                    "CONNECT upstream tunnel failed (target={authority}, elapsed_ms={})",
+                    connect_started_at.elapsed().as_millis()
+                );
+                return Err(OpaqueError::from_boxed(err)
+                    .with_context(|| format!("establish CONNECT tunnel to {authority}"))
+                    .into_boxed());
+            }
+        };
+        let proxy_req = ProxyRequest {
+            source: upgraded,
+            target,
+        };
+        info!("CONNECT tunnel forwarding started (target={authority})");
+        let forward_started_at = Instant::now();
+        return StreamForwardService::default()
+            .serve(proxy_req)
+            .await
+            .inspect(|_| {
+                info!(
+                    "CONNECT tunnel forwarding finished (target={authority}, elapsed_ms={})",
+                    forward_started_at.elapsed().as_millis()
+                );
+            })
+            .map_err(Into::into);
+    }
+
     let mut extensions = upgraded.extensions().clone();
-    if let Some(proxy) = proxy {
-        extensions.insert(proxy);
+    if let Some(proxy_addr) = proxy.and_then(|p| p.http_proxy_address) {
+        extensions.insert(proxy_addr);
     }
 
     let req = TcpRequest::new_with_extensions(authority.clone(), extensions)

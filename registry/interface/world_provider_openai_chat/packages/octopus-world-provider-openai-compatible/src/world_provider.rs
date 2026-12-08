@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use octopus_descriptors::InterfaceId;
 use octopus_interfaces::{
@@ -27,6 +28,7 @@ use crate::config::{
 };
 use crate::dispatch::DispatchAdmission;
 use crate::operations::{declared_operations, DeclaredOperation, DeclaredOperations};
+use crate::proxy::{configure_reqwest_client_builder, ProxyGuard};
 use crate::wire::{
     execute_chat_completion, execute_model_catalog, refresh_azure_authentication,
     ProviderResponseEvidence,
@@ -69,6 +71,7 @@ pub struct WorldProviderInterfaceDriver {
     config: ProviderConfig,
     private_config: Map<String, Value>,
     http: reqwest::Client,
+    _proxy_guard: Option<Arc<ProxyGuard>>,
 }
 
 impl WorldProviderInterfaceDriver {
@@ -95,10 +98,12 @@ impl WorldProviderInterfaceDriver {
             ));
         }
         let config = ProviderConfig::from_descriptor(descriptor, secret_home, interface_var_dir)?;
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(config.request_timeout)
-            .redirect(reqwest::redirect::Policy::none())
+        let (http_builder, proxy_guard) = configure_reqwest_client_builder(
+            reqwest::Client::builder()
+                .timeout(config.request_timeout)
+                .redirect(reqwest::redirect::Policy::none()),
+        )?;
+        let http = http_builder
             .build()
             .map_err(|error| format!("provider HTTP client build failed: {error}"))?;
         let private_config = descriptor
@@ -116,6 +121,7 @@ impl WorldProviderInterfaceDriver {
             config,
             private_config,
             http,
+            _proxy_guard: proxy_guard,
         })
     }
 
@@ -417,7 +423,7 @@ impl WorldProviderInterfaceDriver {
             ProviderDriverError::failed_closed("provider_model_unavailable", error)
         })?;
         let models = required_formed_models(input)?;
-        if !models.contains(&model) {
+        if !models.contains(&model) && !models.contains("*") {
             return Err(ProviderDriverError::failed_closed(
                 "provider_model_not_granted",
                 format!(
@@ -3340,4 +3346,20 @@ mod tests {
         octopus_provider_run_authoring::RunAuthoringResultIdentity::from_descriptor(&descriptor).unwrap();
     }
 
+    #[test]
+    fn bundled_openai_chat_uses_native_openai_api() {
+        let descriptor: InterfaceDescriptor = octopus_descriptors::parse_strict(include_bytes!(
+            "../../../../world_provider_openai_chat/interface.json"
+        ))
+        .unwrap();
+        let driver = WorldProviderInterfaceDriver::from_descriptor(&descriptor).unwrap();
+        driver.validate_retry_budget(5).unwrap();
+        assert_eq!(driver.config.resolve_provider_model().unwrap(), "gpt-4.1");
+        assert!(driver.config.request.stream);
+        assert_eq!(
+            driver.config.endpoint.as_str(),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        octopus_provider_run_authoring::RunAuthoringResultIdentity::from_descriptor(&descriptor).unwrap();
+    }
 }

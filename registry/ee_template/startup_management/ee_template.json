@@ -20,6 +20,7 @@
     "world_provider_nvidia",
     "world_provider_ollama",
     "world_provider_openai",
+    "world_provider_openai_chat",
     "world_provider_minimax",
     "world_provider_opencode_go",
     "world_provider_opencode_zen",

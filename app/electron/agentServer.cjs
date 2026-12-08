@@ -32,7 +32,8 @@ const MIME_TYPES = {
 };
 
 async function createAgentServer({ environment, port = DEFAULT_PORT, publicOrigin, dist = DIST,
-  administratorUsername = "", administratorSecret = "", turnstileSiteKey = "", turnstileSecret = "" }) {
+  administratorUsername = "", administratorSecret = "", turnstileSiteKey = "", turnstileSecret = "",
+  proxyEnv = process.env }) {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error("The Agent server port must be an integer between 1 and 65535.");
   }
@@ -44,7 +45,7 @@ async function createAgentServer({ environment, port = DEFAULT_PORT, publicOrigi
     throw new Error("Set OCTOPUS_CLIENT_ADMIN_USERNAME to an administrator username of at most 128 characters.");
   }
   const origin = webOrigin(publicOrigin, port);
-  const turnstile = createTurnstile(origin.hostname, { siteKey: turnstileSiteKey, secret: turnstileSecret });
+  const turnstile = createTurnstile(origin.hostname, { siteKey: turnstileSiteKey, secret: turnstileSecret, env: proxyEnv });
   const distRoot = await fs.realpath(dist).catch(() => null);
   if (!distRoot || !(await fs.stat(path.join(distRoot, "index.html")).catch(() => null))?.isFile()) {
     throw new Error("Build the WebUI first with npm --prefix app run build.");

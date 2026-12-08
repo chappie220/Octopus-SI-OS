@@ -18,7 +18,19 @@
       "KEENABLE_BASE_URL",
       "OCTOPUS_WEB_PROXY",
       "OCTOPUS_WEB_SEARCH_PROVIDER",
-      "OCTOPUS_PROVIDER_OPENROUTER_API_KEY"
+      "OCTOPUS_PROVIDER_OPENROUTER_API_KEY",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "WS_PROXY",
+      "WSS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "ws_proxy",
+      "wss_proxy",
+      "all_proxy",
+      "no_proxy"
     ],
     "authority": {
       "read_root_slots": [],
@@ -75,11 +87,28 @@
         },
         "response": {
           "items_path": "results",
-          "title_paths": ["title", "name"],
-          "url_paths": ["url", "link"],
-          "snippet_paths": ["snippet", "description", "content"],
-          "published_paths": ["published_at", "publishedDate", "date"],
-          "image_paths": ["image_url", "image"]
+          "title_paths": [
+            "title",
+            "name"
+          ],
+          "url_paths": [
+            "url",
+            "link"
+          ],
+          "snippet_paths": [
+            "snippet",
+            "description",
+            "content"
+          ],
+          "published_paths": [
+            "published_at",
+            "publishedDate",
+            "date"
+          ],
+          "image_paths": [
+            "image_url",
+            "image"
+          ]
         },
         "retry": {}
       },
@@ -115,10 +144,19 @@
         },
         "response": {
           "items_path": "results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "snippet_paths": ["content", "snippet"],
-          "published_paths": ["published_date"],
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "snippet_paths": [
+            "content",
+            "snippet"
+          ],
+          "published_paths": [
+            "published_date"
+          ],
           "image_paths": []
         },
         "retry": {}
@@ -154,11 +192,22 @@
         },
         "response": {
           "items_path": "results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "snippet_paths": ["highlights", "text"],
-          "published_paths": ["publishedDate"],
-          "image_paths": ["image"]
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "snippet_paths": [
+            "highlights",
+            "text"
+          ],
+          "published_paths": [
+            "publishedDate"
+          ],
+          "image_paths": [
+            "image"
+          ]
         },
         "retry": {}
       },
@@ -184,11 +233,24 @@
         },
         "response": {
           "items_path": "data",
-          "title_paths": ["title", "metadata.title"],
-          "url_paths": ["url", "metadata.sourceURL"],
-          "snippet_paths": ["description", "markdown"],
-          "published_paths": ["metadata.publishedTime"],
-          "image_paths": ["metadata.ogImage"]
+          "title_paths": [
+            "title",
+            "metadata.title"
+          ],
+          "url_paths": [
+            "url",
+            "metadata.sourceURL"
+          ],
+          "snippet_paths": [
+            "description",
+            "markdown"
+          ],
+          "published_paths": [
+            "metadata.publishedTime"
+          ],
+          "image_paths": [
+            "metadata.ogImage"
+          ]
         },
         "retry": {}
       },
@@ -220,11 +282,22 @@
         "body": {},
         "response": {
           "items_path": "web.results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "snippet_paths": ["description", "profile.long_name"],
-          "published_paths": ["page_age"],
-          "image_paths": ["thumbnail.src"]
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "snippet_paths": [
+            "description",
+            "profile.long_name"
+          ],
+          "published_paths": [
+            "page_age"
+          ],
+          "image_paths": [
+            "thumbnail.src"
+          ]
         },
         "retry": {}
       },
@@ -249,11 +322,21 @@
         "body": {},
         "response": {
           "items_path": "results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "snippet_paths": ["content"],
-          "published_paths": ["publishedDate"],
-          "image_paths": ["thumbnail"]
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "snippet_paths": [
+            "content"
+          ],
+          "published_paths": [
+            "publishedDate"
+          ],
+          "image_paths": [
+            "thumbnail"
+          ]
         },
         "retry": {}
       },
@@ -284,7 +367,12 @@
             "tools": [
               {
                 "type": "openrouter:web_search",
-                "parameters": {"engine": "auto", "max_results": 5, "max_uses": 2, "max_total_results": 10}
+                "parameters": {
+                  "engine": "auto",
+                  "max_results": 5,
+                  "max_uses": 2,
+                  "max_total_results": 10
+                }
               }
             ]
           },
@@ -302,12 +390,20 @@
         },
         "response": {
           "items_path": "choices.0.message.annotations",
-          "title_paths": ["url_citation.title"],
-          "url_paths": ["url_citation.url"],
-          "snippet_paths": ["url_citation.content"]
+          "title_paths": [
+            "url_citation.title"
+          ],
+          "url_paths": [
+            "url_citation.url"
+          ],
+          "snippet_paths": [
+            "url_citation.content"
+          ]
         },
         "max_limit": 10,
-        "retry": {"max_attempts": 1}
+        "retry": {
+          "max_attempts": 1
+        }
       },
       "keenable": {
         "base_url": "https://api.keenable.ai",
@@ -326,10 +422,19 @@
         },
         "response": {
           "items_path": "results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "snippet_paths": ["snippet", "description"],
-          "published_paths": ["published_at"],
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "snippet_paths": [
+            "snippet",
+            "description"
+          ],
+          "published_paths": [
+            "published_at"
+          ],
           "image_paths": []
         },
         "max_limit": 50,
@@ -354,16 +459,31 @@
       },
       "provider": {
         "type": "string",
-        "enum": ["custom", "tavily", "exa", "firecrawl", "brave", "searxng", "keenable", "openrouter"]
+        "enum": [
+          "custom",
+          "tavily",
+          "exa",
+          "firecrawl",
+          "brave",
+          "searxng",
+          "keenable",
+          "openrouter"
+        ]
       },
       "include_domains": {
         "type": "array",
-        "items": {"type": "string", "minLength": 1},
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
         "maxItems": 100
       },
       "exclude_domains": {
         "type": "array",
-        "items": {"type": "string", "minLength": 1},
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
         "maxItems": 100
       },
       "search_depth": {
@@ -382,7 +502,9 @@
         "type": "boolean"
       }
     },
-    "required": ["query"],
+    "required": [
+      "query"
+    ],
     "additionalProperties": false
   },
   "is_world_effect": true

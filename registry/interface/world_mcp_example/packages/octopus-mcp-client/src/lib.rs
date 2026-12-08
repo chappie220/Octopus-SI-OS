@@ -27,6 +27,7 @@ mod life;
 mod mcp_client;
 mod oauth;
 mod operator_approval;
+mod proxy;
 mod tool_filter;
 pub use life::{catalog_interface_life, operation_interface_life};
 

@@ -61,6 +61,7 @@ fn map_credential_attempt(attempt: CredentialPoolAttempt) -> CredentialAttemptSt
 pub(crate) enum ProviderModelSelection {
     Literal(String),
     Environment(String),
+    EnvironmentWithDefault { env_name: String, default: String },
 }
 
 #[derive(Clone)]
@@ -369,6 +370,9 @@ impl ProviderConfig {
         match &self.model_selection {
             ProviderModelSelection::Literal(model) => Ok(model.clone()),
             ProviderModelSelection::Environment(name) => required_env(name, "provider model"),
+            ProviderModelSelection::EnvironmentWithDefault { env_name, default } => {
+                Ok(optional_env(env_name, "provider model")?.unwrap_or_else(|| default.clone()))
+            }
         }
     }
 
@@ -838,13 +842,11 @@ fn resolve_relative_endpoint(
         (false, None) => direct.to_string(),
         (true, Some(name)) => required_env(name, "provider endpoint")?,
         (false, Some(name)) => {
-            return Err(format!(
-                "provider transport declares both base_url and base_url_env '{name}'"
-            ));
+            optional_env(name, "provider endpoint")?.unwrap_or_else(|| direct.to_string())
         }
         (true, None) => {
             return Err(
-                "provider transport requires exactly one of base_url or base_url_env".to_string(),
+                "provider transport requires at least one of base_url or base_url_env".to_string(),
             );
         }
     };
@@ -1055,12 +1057,12 @@ fn resolve_provider_model_selection(
     match (literal, env_name) {
         (Some(model), None) => Ok(ProviderModelSelection::Literal(model.to_string())),
         (None, Some(name)) => Ok(ProviderModelSelection::Environment(name.to_string())),
-        (Some(_), Some(_)) => {
-            Err("provider interface declares both model and model_env".to_string())
-        }
+        (Some(default), Some(env_name)) => Ok(ProviderModelSelection::EnvironmentWithDefault {
+            env_name: env_name.to_string(),
+            default: default.to_string(),
+        }),
         (None, None) => Err(
-            "provider interface must declare exactly one of private_config.model or model_env"
-                .to_string(),
+            "provider interface must declare private_config.model or model_env".to_string(),
         ),
     }
 }
@@ -1168,12 +1170,16 @@ fn reject_secret_bearing_generic_header(name: &HeaderName, surface: &str) -> Res
 }
 
 fn required_env(name: &str, surface: &str) -> Result<String, String> {
+    optional_env(name, surface)?
+        .ok_or_else(|| format!("{surface} env var '{name}' is unset or empty"))
+}
+
+fn optional_env(name: &str, surface: &str) -> Result<Option<String>, String> {
     require_trimmed(name, &format!("{surface} env name"))?;
-    std::env::var(name)
+    Ok(std::env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("{surface} env var '{name}' is unset or empty"))
+        .filter(|value| !value.is_empty()))
 }
 
 fn validate_field_names(values: &[String], surface: &str) -> Result<(), String> {

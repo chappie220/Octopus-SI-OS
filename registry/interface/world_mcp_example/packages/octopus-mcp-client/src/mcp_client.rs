@@ -344,6 +344,7 @@ fn capability_flag(
 
 pub struct McpClient {
     transport: RemoteTransport,
+    _proxy_guard: Option<Arc<crate::proxy::ProxyGuard>>,
     initialize_result: Value,
     capabilities: McpCapabilities,
     next_id: AtomicI64,
@@ -386,7 +387,7 @@ impl McpClient {
             config.event_journal_retained_segments,
         )?;
         let request_timeout = request_timeout(&config.transport)?;
-        let http = build_http_client(&config.transport, request_timeout)?;
+        let (http, proxy_guard) = build_http_client(&config.transport, request_timeout)?;
         let auth = HttpAuth::resolve(config, http.clone()).await?;
         let transport = match config.transport.wire.as_deref().map(str::trim) {
             Some(MCP_STREAMABLE_HTTP_WIRE) => RemoteTransport::Streamable(
@@ -427,6 +428,7 @@ impl McpClient {
         };
         let mut client = Self {
             transport,
+            _proxy_guard: proxy_guard,
             initialize_result: Value::Null,
             capabilities: McpCapabilities::default(),
             next_id: AtomicI64::new(1),
@@ -2904,15 +2906,19 @@ fn sync_event_parent(path: &Path) -> Result<(), McpClientError> {
 fn build_http_client(
     transport: &InterfaceTransportConfig,
     timeout: Duration,
-) -> Result<reqwest::Client, McpClientError> {
+) -> Result<(reqwest::Client, Option<Arc<crate::proxy::ProxyGuard>>), McpClientError> {
     resolve_base_url(transport)?;
-    reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(timeout)
-        .timeout(Duration::from_millis(MAX_REQUEST_TIMEOUT_MS))
-        .redirect(same_origin_redirect_policy(5))
+    let (builder, guard) = crate::proxy::configure_reqwest_client_builder(
+        reqwest::Client::builder()
+            .connect_timeout(timeout)
+            .timeout(Duration::from_millis(MAX_REQUEST_TIMEOUT_MS))
+            .redirect(same_origin_redirect_policy(5)),
+    )
+    .map_err(|error| McpClientError::Config(format!("HTTP proxy configuration failed: {error}")))?;
+    let client = builder
         .build()
-        .map_err(|error| McpClientError::Config(format!("HTTP client build failed: {error}")))
+        .map_err(|error| McpClientError::Config(format!("HTTP client build failed: {error}")))?;
+    Ok((client, guard))
 }
 
 fn request_timeout(transport: &InterfaceTransportConfig) -> Result<Duration, McpClientError> {

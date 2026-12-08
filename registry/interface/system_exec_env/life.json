@@ -1,5 +1,6 @@
 {
-  "processes": [{
+  "processes": [
+    {
       "bin": "target/debug/octopus-process-session-tool-door-life",
       "io_limits": {
         "max_control_frame_bytes": 1048576,
@@ -7,8 +8,22 @@
         "max_manifest_bytes": 1048576,
         "max_payload_bytes": 268435456
       },
-    "args": [],
-    "inherit_env": ["PATH"],
+      "args": [],
+      "inherit_env": [
+        "PATH",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "WS_PROXY",
+        "WSS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "ws_proxy",
+        "wss_proxy",
+        "all_proxy",
+        "no_proxy"
+      ],
       "authority": {
         "read_root_slots": [
           "registry_interface_root",
@@ -43,6 +58,11 @@
         "registry_worker_environment_kind_root",
         "repo_root"
       ],
-      "read_handles": ["ledger", "ledger_index", "blobs"]
-  }]
+      "read_handles": [
+        "ledger",
+        "ledger_index",
+        "blobs"
+      ]
+    }
+  ]
 }

@@ -2,6 +2,7 @@ mod config;
 mod dispatch;
 mod life;
 mod operations;
+mod proxy;
 mod wire;
 
 pub mod world_provider;

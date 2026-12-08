@@ -723,7 +723,7 @@ pub(crate) async fn start_authorization(
     resource_url: &str,
     force_new: bool,
 ) -> Result<Value, OAuthError> {
-    let http = build_http_client(settings.token_timeout_ms)?;
+    let (http, _proxy_guard) = build_http_client_with_proxy(settings.token_timeout_ms)?;
     OAuthClient::open(settings, resource_url, http)?
         .start_authorization(force_new)
         .await
@@ -735,7 +735,7 @@ pub(crate) async fn complete_authorization(
     code: &str,
     state: &str,
 ) -> Result<Value, OAuthError> {
-    let http = build_http_client(settings.token_timeout_ms)?;
+    let (http, _proxy_guard) = build_http_client_with_proxy(settings.token_timeout_ms)?;
     OAuthClient::open(settings, resource_url, http)?
         .complete_authorization(code, state)
         .await
@@ -745,17 +745,28 @@ pub(crate) fn authorization_status(
     settings: OAuthSettings,
     resource_url: &str,
 ) -> Result<Value, OAuthError> {
-    let http = build_http_client(settings.token_timeout_ms)?;
+    let (http, _proxy_guard) = build_http_client_with_proxy(settings.token_timeout_ms)?;
     Ok(OAuthClient::open(settings, resource_url, http)?.status())
 }
 
-fn build_http_client(timeout_ms: u64) -> Result<reqwest::Client, OAuthError> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_millis(timeout_ms))
-        .redirect(crate::mcp_client::same_origin_redirect_policy(5))
+fn build_http_client_with_proxy(
+    timeout_ms: u64,
+) -> Result<(reqwest::Client, Option<std::sync::Arc<crate::proxy::ProxyGuard>>), OAuthError> {
+    let (builder, guard) = crate::proxy::configure_reqwest_client_builder(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(timeout_ms))
+            .redirect(crate::mcp_client::same_origin_redirect_policy(5)),
+    )
+    .map_err(|error| OAuthError::Config(format!("HTTP proxy configuration failed: {error}")))?;
+    let client = builder
         .build()
-        .map_err(|error| OAuthError::Config(format!("HTTP client build failed: {error}")))
+        .map_err(|error| OAuthError::Config(format!("HTTP client build failed: {error}")))?;
+    Ok((client, guard))
+}
+
+#[cfg(test)]
+fn build_http_client(timeout_ms: u64) -> Result<reqwest::Client, OAuthError> {
+    build_http_client_with_proxy(timeout_ms).map(|(client, _)| client)
 }
 
 fn read_state(path: &Path) -> Result<OAuthState, OAuthError> {

@@ -20,6 +20,9 @@ use crate::responses::blocked_message_with_policy;
 use crate::state::BlockedRequest;
 use crate::state::BlockedRequestArgs;
 use crate::state::NetworkProxyState;
+use crate::upstream::UpstreamTunnelStream;
+use crate::upstream::dial_through_upstream_proxy;
+use crate::upstream::proxy_for_socks5;
 use anyhow::Context as _;
 use anyhow::Result;
 use rama_core::Layer;
@@ -408,6 +411,38 @@ async fn handle_socks5_tcp(
         });
     }
 
+    let allow_upstream_proxy = match app_state.allow_upstream_proxy().await {
+        Ok(allowed) => allowed,
+        Err(err) => {
+            error!("failed to read upstream proxy setting: {err}");
+            false
+        }
+    };
+    if allow_upstream_proxy && let Some(upstream_proxy) = proxy_for_socks5(&host, port) {
+        info!(
+            "SOCKS upstream proxy dial started (host={host}, port={port}, proxy={})",
+            upstream_proxy.display_target()
+        );
+        let connect_started_at = Instant::now();
+        let result = dial_through_upstream_proxy(&upstream_proxy, &host, port)
+            .await
+            .map(|conn| EstablishedClientConnection {
+                input: req,
+                conn: Socks5TcpConnection::Upstream(conn),
+            });
+        match &result {
+            Ok(_) => info!(
+                "SOCKS upstream proxy dial established (host={host}, port={port}, elapsed_ms={})",
+                connect_started_at.elapsed().as_millis()
+            ),
+            Err(_) => warn!(
+                "SOCKS upstream proxy dial failed (host={host}, port={port}, elapsed_ms={})",
+                connect_started_at.elapsed().as_millis()
+            ),
+        }
+        return result;
+    }
+
     info!("SOCKS upstream dial started (host={host}, port={port})");
     let connect_started_at = Instant::now();
     let result = tcp_connector.serve(req).await.map(|connection| {
@@ -433,6 +468,7 @@ async fn handle_socks5_tcp(
 #[derive(Debug)]
 enum Socks5TcpConnection {
     Direct(TcpStream),
+    Upstream(UpstreamTunnelStream),
     Mitm {
         target: HostWithPort,
         mode: NetworkMode,
@@ -449,6 +485,7 @@ impl AsyncRead for Socks5TcpConnection {
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Direct(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::Upstream(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Mitm { .. } => Poll::Ready(Ok(())),
         }
     }
@@ -462,6 +499,7 @@ impl AsyncWrite for Socks5TcpConnection {
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Direct(stream) => Pin::new(stream).poll_write(cx, buf),
+            Self::Upstream(stream) => Pin::new(stream).poll_write(cx, buf),
             Self::Mitm { .. } => Poll::Ready(Ok(buf.len())),
         }
     }
@@ -469,6 +507,7 @@ impl AsyncWrite for Socks5TcpConnection {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Direct(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Upstream(stream) => Pin::new(stream).poll_flush(cx),
             Self::Mitm { .. } => Poll::Ready(Ok(())),
         }
     }
@@ -476,6 +515,7 @@ impl AsyncWrite for Socks5TcpConnection {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Direct(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Upstream(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Mitm { .. } => Poll::Ready(Ok(())),
         }
     }
@@ -485,6 +525,7 @@ impl Socket for Socks5TcpConnection {
     fn local_addr(&self) -> io::Result<SocketAddr> {
         match self {
             Self::Direct(stream) => stream.local_addr(),
+            Self::Upstream(stream) => stream.local_addr(),
             Self::Mitm { .. } => Ok(SocketAddr::from(([0, 0, 0, 0], 0))),
         }
     }
@@ -492,6 +533,7 @@ impl Socket for Socks5TcpConnection {
     fn peer_addr(&self) -> io::Result<SocketAddr> {
         match self {
             Self::Direct(stream) => stream.peer_addr(),
+            Self::Upstream(stream) => stream.peer_addr(),
             Self::Mitm { .. } => Ok(SocketAddr::from(([0, 0, 0, 0], 0))),
         }
     }
@@ -501,6 +543,7 @@ impl ExtensionsRef for Socks5TcpConnection {
     fn extensions(&self) -> &Extensions {
         match self {
             Self::Direct(stream) => stream.extensions(),
+            Self::Upstream(stream) => stream.extensions(),
             Self::Mitm { extensions, .. } => extensions,
         }
     }
@@ -510,6 +553,7 @@ impl ExtensionsMut for Socks5TcpConnection {
     fn extensions_mut(&mut self) -> &mut Extensions {
         match self {
             Self::Direct(stream) => stream.extensions_mut(),
+            Self::Upstream(stream) => stream.extensions_mut(),
             Self::Mitm { extensions, .. } => extensions,
         }
     }
@@ -521,6 +565,10 @@ async fn proxy_socks5_tcp(
     let ProxyRequest { mut source, target } = request;
     match target {
         Socks5TcpConnection::Direct(target) => StreamForwardService::default()
+            .serve(ProxyRequest { source, target })
+            .await
+            .map_err(Into::into),
+        Socks5TcpConnection::Upstream(target) => StreamForwardService::default()
             .serve(ProxyRequest { source, target })
             .await
             .map_err(Into::into),

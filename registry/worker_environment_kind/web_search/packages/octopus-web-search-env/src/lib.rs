@@ -1,3 +1,4 @@
+mod proxy;
 #[cfg(test)]
 mod tests;
 mod web_search;

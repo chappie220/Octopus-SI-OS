@@ -1,3 +1,5 @@
+mod proxy;
+
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::net::IpAddr;
@@ -436,6 +438,7 @@ pub struct AzureEntraCredentialManager {
     credential_source_fingerprint: String,
     secrets: SecretsManager,
     client: reqwest::Client,
+    _proxy_guard: Option<Arc<proxy::ProxyGuard>>,
     cache: Arc<Mutex<TokenCache>>,
 }
 
@@ -478,22 +481,29 @@ impl AzureEntraCredentialManager {
                 activation_secrets_home.join("secrets").join("keyring"),
             )),
         );
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_millis(config.request_timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| {
-                AzureAuthFailure::unavailable(
-                    "azure_entra_client_build_failed",
-                    format!("Azure Entra HTTP client could not be built: {error}"),
-                )
-            })?;
+        let (client_builder, proxy_guard) = proxy::configure_reqwest_client_builder(
+            reqwest::Client::builder()
+                .timeout(Duration::from_millis(config.request_timeout_ms))
+                .redirect(reqwest::redirect::Policy::none()),
+        )
+        .map_err(|error| {
+            AzureAuthFailure::unavailable(
+                "azure_entra_client_build_failed",
+                format!("Azure Entra HTTP proxy configuration failed: {error}"),
+            )
+        })?;
+        let client = client_builder.build().map_err(|error| {
+            AzureAuthFailure::unavailable(
+                "azure_entra_client_build_failed",
+                format!("Azure Entra HTTP client could not be built: {error}"),
+            )
+        })?;
         Ok(Some(Self {
             config,
             credential_source_fingerprint,
             secrets,
             client,
+            _proxy_guard: proxy_guard,
             cache: Arc::new(Mutex::new(TokenCache::default())),
         }))
     }

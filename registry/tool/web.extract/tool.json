@@ -13,7 +13,19 @@
       "FIRECRAWL_API_URL",
       "FIRECRAWL_API_KEY",
       "KEENABLE_BASE_URL",
-      "OCTOPUS_WEB_PROXY"
+      "OCTOPUS_WEB_PROXY",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "WS_PROXY",
+      "WSS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "ws_proxy",
+      "wss_proxy",
+      "all_proxy",
+      "no_proxy"
     ],
     "authority": {
       "read_root_slots": [],
@@ -63,12 +75,27 @@
         },
         "response": {
           "items_path": "results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "content_paths": ["content", "markdown", "text"],
-          "raw_content_paths": ["raw_content", "html"],
-          "error_paths": ["error"],
-          "failure_items_paths": ["failed_results"]
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "content_paths": [
+            "content",
+            "markdown",
+            "text"
+          ],
+          "raw_content_paths": [
+            "raw_content",
+            "html"
+          ],
+          "error_paths": [
+            "error"
+          ],
+          "failure_items_paths": [
+            "failed_results"
+          ]
         },
         "extraction_mode": "batch",
         "retry": {}
@@ -97,12 +124,27 @@
         },
         "response": {
           "items_path": "results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "content_paths": ["raw_content", "content"],
-          "raw_content_paths": ["raw_content", "content"],
-          "error_paths": ["error"],
-          "failure_items_paths": ["failed_results", "failed_urls"]
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "content_paths": [
+            "raw_content",
+            "content"
+          ],
+          "raw_content_paths": [
+            "raw_content",
+            "content"
+          ],
+          "error_paths": [
+            "error"
+          ],
+          "failure_items_paths": [
+            "failed_results",
+            "failed_urls"
+          ]
         },
         "extraction_mode": "batch",
         "retry": {}
@@ -133,11 +175,21 @@
         },
         "response": {
           "items_path": "results",
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "content_paths": ["text"],
-          "raw_content_paths": ["text"],
-          "error_paths": ["error"],
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "content_paths": [
+            "text"
+          ],
+          "raw_content_paths": [
+            "text"
+          ],
+          "error_paths": [
+            "error"
+          ],
           "failure_items_paths": []
         },
         "extraction_mode": "batch",
@@ -159,7 +211,10 @@
         "query": {},
         "body": {
           "static_values": {
-            "formats": ["markdown", "html"],
+            "formats": [
+              "markdown",
+              "html"
+            ],
             "onlyMainContent": true
           },
           "argument_fields": {
@@ -169,11 +224,25 @@
         },
         "response": {
           "items_path": "data",
-          "title_paths": ["metadata.title"],
-          "url_paths": ["metadata.sourceURL", "metadata.url"],
-          "content_paths": ["markdown", "content"],
-          "raw_content_paths": ["html", "rawHtml", "markdown"],
-          "error_paths": ["error"],
+          "title_paths": [
+            "metadata.title"
+          ],
+          "url_paths": [
+            "metadata.sourceURL",
+            "metadata.url"
+          ],
+          "content_paths": [
+            "markdown",
+            "content"
+          ],
+          "raw_content_paths": [
+            "html",
+            "rawHtml",
+            "markdown"
+          ],
+          "error_paths": [
+            "error"
+          ],
           "failure_items_paths": []
         },
         "extraction_mode": "per_url",
@@ -195,11 +264,22 @@
         },
         "body": {},
         "response": {
-          "title_paths": ["title"],
-          "url_paths": ["url"],
-          "content_paths": ["content"],
-          "raw_content_paths": ["raw_content", "html"],
-          "error_paths": ["error"],
+          "title_paths": [
+            "title"
+          ],
+          "url_paths": [
+            "url"
+          ],
+          "content_paths": [
+            "content"
+          ],
+          "raw_content_paths": [
+            "raw_content",
+            "html"
+          ],
+          "error_paths": [
+            "error"
+          ],
           "failure_items_paths": []
         },
         "extraction_mode": "per_url",
@@ -213,17 +293,29 @@
     "properties": {
       "urls": {
         "type": "array",
-        "items": {"type": "string", "format": "uri"},
+        "items": {
+          "type": "string",
+          "format": "uri"
+        },
         "minItems": 1,
         "maxItems": 50
       },
       "provider": {
         "type": "string",
-        "enum": ["custom", "tavily", "exa", "firecrawl", "keenable"]
+        "enum": [
+          "custom",
+          "tavily",
+          "exa",
+          "firecrawl",
+          "keenable"
+        ]
       },
       "formats": {
         "type": "array",
-        "items": {"type": "string", "minLength": 1},
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
         "maxItems": 10
       },
       "max_chars": {
@@ -235,7 +327,9 @@
         "type": "boolean"
       }
     },
-    "required": ["urls"],
+    "required": [
+      "urls"
+    ],
     "additionalProperties": false
   },
   "is_world_effect": true

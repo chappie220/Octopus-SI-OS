@@ -146,6 +146,21 @@ class WireTests(unittest.TestCase):
             parse_proxy("socks5://proxy.example:1080")
         self.assertEqual(parse_proxy("socks5h://user:pass@127.0.0.1:1080")["username"], "user")
         self.assertIsNone(parse_proxy(""))
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "https://proxy.example:8443", "NO_PROXY": ""}, clear=False):
+            os.environ.pop("OCTOPUS_TELEGRAM_PROXY", None)
+            api = BotApi(base_config(), "123456:" + "A" * 35)
+            self.assertEqual(api.proxy["scheme"], "https")
+            self.assertEqual(api.proxy["host"], "proxy.example")
+        with mock.patch.dict(os.environ, {"ALL_PROXY": "socks5h://127.0.0.1:1080", "NO_PROXY": ""}, clear=False):
+            os.environ.pop("OCTOPUS_TELEGRAM_PROXY", None)
+            os.environ.pop("HTTPS_PROXY", None)
+            os.environ.pop("https_proxy", None)
+            api = BotApi(base_config(), "123456:" + "A" * 35)
+            self.assertEqual(api.proxy["scheme"], "socks5h")
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "https://proxy.example:8443", "NO_PROXY": "api.telegram.org"}, clear=False):
+            os.environ.pop("OCTOPUS_TELEGRAM_PROXY", None)
+            api = BotApi(base_config(), "123456:" + "A" * 35)
+            self.assertIsNone(api.proxy)
 
     def test_rate_limits_wait_and_errors_are_classified(self):
         answers = [

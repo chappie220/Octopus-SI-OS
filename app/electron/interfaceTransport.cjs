@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const net = require("node:net");
 const path = require("node:path");
 const WebSocket = require("ws");
+const { createWebSocketAgent } = require("./networkProxy.cjs");
 
 const REFUSED_CONNECTION_RETRY_MS = 2_000;
 const REFUSED_CONNECTION_RETRY_STEP_MS = 50;
@@ -55,6 +56,7 @@ function handInArtifact(request) {
           perMessageDeflate: false,
         })
         : new WebSocket(target.url, {
+          agent: createWebSocketAgent(target.url),
           handshakeTimeout: timeoutMs,
           maxPayload: 1024 * 1024,
           perMessageDeflate: false,

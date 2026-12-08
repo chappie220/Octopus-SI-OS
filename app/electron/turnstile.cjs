@@ -1,10 +1,11 @@
 const { createHash } = require("node:crypto");
+const { proxyFetch } = require("./networkProxy.cjs");
 
 const TURNSTILE_ORIGIN = "https://challenges.cloudflare.com";
 const TURNSTILE_ACTION = "agent_login";
 const TOKEN_TTL_MS = 5 * 60 * 1000;
 
-function createTurnstile(hostname, { siteKey, secret }) {
+function createTurnstile(hostname, { siteKey, secret, env = process.env }) {
   siteKey = siteKey.trim();
   secret = secret.trim();
   if (!siteKey || !secret) {
@@ -29,12 +30,12 @@ function createTurnstile(hostname, { siteKey, secret }) {
     try {
       let result;
       try {
-        const response = await fetch(`${TURNSTILE_ORIGIN}/turnstile/v0/siteverify`, {
+        const response = await proxyFetch(`${TURNSTILE_ORIGIN}/turnstile/v0/siteverify`, {
           method: "POST",
           body: new URLSearchParams({ secret, response: token }),
           signal: AbortSignal.timeout(5_000),
           redirect: "error",
-        });
+        }, env);
         if (!response.ok) throw new Error("Siteverify request failed.");
         result = await response.json();
       } catch {

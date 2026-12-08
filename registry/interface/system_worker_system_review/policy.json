@@ -20,6 +20,7 @@
       "system_service_input",
       "system_worker_memory_observer",
       "world_provider_openai",
+      "world_provider_openai_chat",
       "world_provider_anthropic",
       "world_provider_claude_cli",
       "world_provider_grok_cli",

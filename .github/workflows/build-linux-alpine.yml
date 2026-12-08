@@ -57,11 +57,12 @@ jobs:
           fish -lc 'printf "fish-lc-ok\n"' | grep -qx 'fish-lc-ok'
           sh -n registry/worker_environment_kind/process_session/packages/octopus-linux-process-authority/install-linux.sh
           sh -n registry/worker_environment_kind/process_session/packages/octopus-linux-process-authority/octopus-process-authority.openrc
+          sh -n deploy/openrc/octopus.openrc deploy/openrc/octopus.confd deploy/openrc/install-openrc.sh
 
           node -e 'const { detectLinuxLibc, hostTarget } = require("./app/scripts/cli-target.cjs"); const libc = detectLinuxLibc(); const triple = hostTarget(); console.log({ libc, triple }); if (libc !== "musl" || triple !== process.env.TARGET_TRIPLE) process.exit(1);'
 
           npm ci --prefix app --ignore-scripts
-          node --test app/scripts/test-agent-server.cjs app/scripts/test-cli-target.cjs app/scripts/test-indexed-ledger-projection.cjs
+          node --test app/scripts/test-agent-server.cjs app/scripts/test-network-proxy.cjs app/scripts/test-openai-headless.cjs app/scripts/test-cli-target.cjs app/scripts/test-indexed-ledger-projection.cjs
 
           cargo test --locked \
             -p octopus-linux-process-authority \
@@ -88,7 +89,7 @@ jobs:
           node -e 'require.resolve("ws", { paths: ["./app"] })'
           archive="/ci/octopus-agent-$TARGET_TRIPLE.tar.gz"
           stage=$(mktemp -d)
-          git archive HEAD LICENSE octopus app/cli app/electron app/native app/package.json app/distribution app/schemas \
+          git archive HEAD LICENSE octopus deploy app/cli app/electron app/native app/package.json app/distribution app/schemas \
             app/src/components/chat/toolActivityPresentationCatalog.json registry schemas | tar -xf - -C "$stage"
           mkdir -p "$stage/app/build/cli"
           mv app/dist app/node_modules "$stage/app/"

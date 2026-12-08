@@ -108,6 +108,7 @@ function resolveEnvironment(options = {}) {
       administratorSecret: merged.OCTOPUS_CLIENT_ADMIN_SECRET,
       turnstileSiteKey: merged.OCTOPUS_TURNSTILE_SITE_KEY,
       turnstileSecret: merged.OCTOPUS_TURNSTILE_SECRET_KEY,
+      proxyEnv: require("../electron/networkProxy.cjs").proxyEnvironmentEntries(merged),
     },
   });
   return result;

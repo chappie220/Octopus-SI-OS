@@ -1,6 +1,7 @@
 const { createHash } = require("node:crypto");
 const path = require("node:path");
 const { TURNSTILE_ORIGIN } = require("./turnstile.cjs");
+const { electronProxyConfig } = require("./networkProxy.cjs");
 const { app, BrowserWindow, dialog, ipcMain, Menu, session } = require("electron");
 
 const CONNECT_CHANNEL = "octopus:connect-agent-server";
@@ -24,6 +25,10 @@ async function openAgentServer(value) {
   const origin = agentServerOrigin(value);
   const partition = `persist:octopus-agent-${createHash("sha256").update(origin).digest("hex")}`;
   const remoteSession = session.fromPartition(partition);
+  const proxyConfig = electronProxyConfig(process.env);
+  if (proxyConfig) {
+    await remoteSession.setProxy(proxyConfig);
+  }
   remoteSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   remoteSession.setPermissionCheckHandler(() => false);
   const window = new BrowserWindow({

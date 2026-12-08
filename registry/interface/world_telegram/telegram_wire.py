@@ -95,6 +95,70 @@ def parse_proxy(value):
     return {"scheme": parsed.scheme, "host": parsed.hostname, "port": port or default_port, "username": username, "password": password, "url": value}
 
 
+def _matches_no_proxy(no_proxy, host, port):
+    if not no_proxy or not host:
+        return False
+    host_lower = host.rstrip(".").lower()
+    try:
+        host_ip = ipaddress.ip_address(host_lower)
+    except ValueError:
+        host_ip = None
+    for raw in no_proxy.split(","):
+        entry = raw.strip()
+        if not entry:
+            continue
+        if entry == "*":
+            return True
+        if "/" in entry:
+            if host_ip is not None:
+                try:
+                    if host_ip in ipaddress.ip_network(entry, strict=False):
+                        return True
+                except ValueError:
+                    pass
+            continue
+        pattern_host = entry
+        pattern_port = None
+        if entry.startswith("[") and "]" in entry:
+            end = entry.index("]")
+            pattern_host = entry[1:end]
+            rest = entry[end + 1 :]
+            if rest.startswith(":") and rest[1:].isdigit():
+                pattern_port = int(rest[1:])
+        elif entry.count(":") == 1:
+            h, p = entry.rsplit(":", 1)
+            if p.isdigit():
+                pattern_host, pattern_port = h, int(p)
+        if pattern_port is not None and pattern_port != port:
+            continue
+        pattern_lower = pattern_host.rstrip(".").lower()
+        if pattern_lower.startswith("."):
+            suffix = pattern_lower[1:]
+            if host_lower == suffix or host_lower.endswith("." + suffix):
+                return True
+        elif host_lower == pattern_lower or (host_ip is None and host_lower.endswith("." + pattern_lower)):
+            return True
+    return False
+
+
+def resolve_env_proxy(explicit_env, scheme, host, port):
+    if explicit_env and explicit_env in os.environ:
+        return parse_proxy(os.environ[explicit_env].strip())
+    no_proxy = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    if _matches_no_proxy(no_proxy, host, port):
+        return None
+    keys = (
+        ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+        if scheme == "https"
+        else ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+    )
+    for key in keys:
+        value = os.environ.get(key, "").strip()
+        if value:
+            return parse_proxy(value)
+    return None
+
+
 class TlsTunnel:
     def __init__(self, transport, server_hostname, timeout):
         self.transport = transport
@@ -295,7 +359,7 @@ class BotApi:
         self.token = token
         self.sanitize = sanitize or (lambda value: value)
         self.base = parse_base(os.environ.get(transport["api_base_env"], "").strip() or transport["api_base_default"])
-        self.proxy = parse_proxy(os.environ.get(transport["proxy_env"], "").strip())
+        self.proxy = resolve_env_proxy(transport["proxy_env"], self.base["scheme"], self.base["host"], self.base["port"])
         override = os.environ.get(transport["fallback_ips_env"], "").strip()
         addresses = [part for part in re.split(r"[\s,]+", override) if part] if override else transport["fallback_ips"]
         fallback = [parse_fallback_ip(address, transport["fallback_ips_env"] if override else "Telegram transport.fallback_ips") for address in addresses]

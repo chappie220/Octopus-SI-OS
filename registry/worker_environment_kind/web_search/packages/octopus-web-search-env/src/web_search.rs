@@ -15,7 +15,7 @@ use octopus_tool_door_runtime::{
 };
 use octopus_tool_handlers::ToolCall;
 use octopus_worker_env::WorkerEnvironmentLifecycle;
-use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{Method, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -470,14 +470,13 @@ async fn request_json(
             "web provider '{provider_id}' retry.base_delay_ms must not exceed 30000"
         ));
     }
-    let mut client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(timeout_ms))
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(proxy) = explicit_proxy(catalog.proxy_env.as_deref())? {
-        client = client.proxy(proxy);
-    }
-    let client = client
+    let (client_builder, _proxy_guard) = crate::proxy::configure_reqwest_client_builder_with_override(
+        reqwest::Client::builder()
+            .timeout(Duration::from_millis(timeout_ms))
+            .redirect(reqwest::redirect::Policy::none()),
+        catalog.proxy_env.as_deref(),
+    )?;
+    let client = client_builder
         .build()
         .map_err(|error| format!("web provider HTTP client build failed: {error}"))?;
     let mut last_error = None;
@@ -586,85 +585,6 @@ fn provider_endpoint(provider_id: &str, provider: &HttpProvider) -> Result<Url, 
         ));
     }
     Ok(parsed)
-}
-
-fn explicit_proxy(env_name: Option<&str>) -> Result<Option<reqwest::Proxy>, String> {
-    let Some(env_name) = env_name.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Ok(None);
-    };
-    if env_name
-        .chars()
-        .any(|character| character.is_control() || character.is_whitespace())
-    {
-        return Err("web provider proxy_env is malformed".to_string());
-    }
-    let Some(raw) = std::env::var(env_name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(None);
-    };
-    let mut url = Url::parse(&raw)
-        .map_err(|_| format!("web provider proxy env var '{env_name}' is malformed"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !matches!(url.path(), "" | "/")
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(format!(
-            "web provider proxy env var '{env_name}' must be an HTTP(S) origin"
-        ));
-    }
-    let username = if url.username().is_empty() {
-        None
-    } else {
-        Some(
-            percent_decode_str(url.username())
-                .decode_utf8()
-                .map_err(|_| {
-                    format!("web provider proxy env var '{env_name}' has malformed credentials")
-                })?
-                .into_owned(),
-        )
-    };
-    let password = url
-        .password()
-        .map(|value| {
-            percent_decode_str(value)
-                .decode_utf8()
-                .map(|value| value.into_owned())
-                .map_err(|_| {
-                    format!("web provider proxy env var '{env_name}' has malformed credentials")
-                })
-        })
-        .transpose()?;
-    if username.is_some() != password.is_some()
-        || username.as_deref().is_some_and(str::is_empty)
-        || password.as_deref().is_some_and(str::is_empty)
-    {
-        return Err(format!(
-            "web provider proxy env var '{env_name}' requires a non-empty username and password"
-        ));
-    }
-    if username.is_some() && url.scheme() != "https" && !url_is_loopback(&url) {
-        return Err(format!(
-            "web provider authenticated proxy env var '{env_name}' must use HTTPS outside loopback"
-        ));
-    }
-    url.set_username("").map_err(|_| {
-        format!("web provider proxy env var '{env_name}' could not remove credentials")
-    })?;
-    url.set_password(None).map_err(|_| {
-        format!("web provider proxy env var '{env_name}' could not remove credentials")
-    })?;
-    let mut proxy = reqwest::Proxy::all(url.as_str())
-        .map_err(|error| format!("web provider proxy env var '{env_name}' is invalid: {error}"))?;
-    if let (Some(username), Some(password)) = (username, password) {
-        proxy = proxy.basic_auth(&username, &password);
-    }
-    Ok(Some(proxy))
 }
 
 fn apply_auth(

@@ -12,9 +12,13 @@ use tokio_tungstenite::tungstenite::{
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::auth::Credential;
+use crate::proxy::{
+    configure_reqwest_client_builder, connect_websocket_transport, EnvProxyConfig, ProxyGuard,
+    ProxyTransportStream,
+};
 use crate::{LiveProtocol, RealtimeDoorConfig};
 
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket = WebSocketStream<MaybeTlsStream<ProxyTransportStream>>;
 
 struct SocketFailure {
     message: String,
@@ -33,6 +37,8 @@ impl From<&str> for SocketFailure {
 pub struct LiveClient {
     config: RealtimeDoorConfig,
     http: reqwest::Client,
+    proxy_config: EnvProxyConfig,
+    _proxy_guard: Option<Arc<ProxyGuard>>,
     sideband_tls: Option<Arc<rustls::ClientConfig>>,
     credential: Credential,
     maximum: usize,
@@ -176,17 +182,21 @@ impl LiveClient {
         }
         headers.extend(credential.headers.clone());
         let timeout = Duration::from_millis(timeout_ms);
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .connect_timeout(timeout)
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .default_headers(headers)
+        let (http_builder, proxy_guard, proxy_config) = configure_reqwest_client_builder(
+            reqwest::Client::builder()
+                .connect_timeout(timeout)
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .default_headers(headers),
+        )?;
+        let http = http_builder
             .build()
             .map_err(|_| "could not create Live HTTP client")?;
         Ok(Self {
             config: config.clone(),
             http,
+            proxy_config,
+            _proxy_guard: proxy_guard,
             sideband_tls,
             credential,
             maximum: maximum as usize,
@@ -467,25 +477,39 @@ impl LiveClient {
         let config = WebSocketConfig::default()
             .max_message_size(Some(self.maximum))
             .max_frame_size(Some(self.maximum));
-        let (socket, _) = tokio::time::timeout(
-            self.timeout,
-            tokio_tungstenite::connect_async_tls_with_config(
+        let proxy_tls = self.sideband_tls.clone();
+        let sideband_tls = self.sideband_tls.clone();
+        let (socket, _) = tokio::time::timeout(self.timeout, async {
+            let transport = connect_websocket_transport(&self.proxy_config, &url, move || {
+                match proxy_tls {
+                    Some(cfg) => Ok(cfg),
+                    None => sideband_tls_config().map(Arc::new),
+                }
+            })
+            .await
+            .map_err(SocketFailure::from)?;
+            tokio_tungstenite::client_async_tls_with_config(
                 request,
+                transport,
                 Some(config),
-                false,
-                self.sideband_tls.clone().map(Connector::Rustls),
-            ),
-        )
+                sideband_tls.map(Connector::Rustls),
+            )
+            .await
+            .map_err(|error| match error {
+                tokio_tungstenite::tungstenite::Error::Http(response) => SocketFailure {
+                    awaiting_activation: response.status().as_u16() == 404,
+                    message: self.http_refusal(
+                        "sideband attach",
+                        response.status().as_u16(),
+                        response.headers(),
+                        response.body().as_deref().unwrap_or_default(),
+                    ),
+                },
+                _ => SocketFailure::from("Live sideband attach transport failed"),
+            })
+        })
         .await
-        .map_err(|_| "Live sideband attach timed out")?
-        .map_err(|error| match error {
-            tokio_tungstenite::tungstenite::Error::Http(response) => SocketFailure {
-                awaiting_activation: response.status().as_u16() == 404,
-                message: self.http_refusal("sideband attach", response.status().as_u16(),
-                    response.headers(), response.body().as_deref().unwrap_or_default()),
-            },
-            _ => SocketFailure::from("Live sideband attach transport failed"),
-        })?;
+        .map_err(|_| SocketFailure::from("Live sideband attach timed out"))??;
         Ok(socket)
     }
 
