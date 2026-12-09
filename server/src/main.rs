@@ -3,9 +3,11 @@
 mod codex;
 mod codex_plugin;
 mod model;
+mod proxy;
 mod sandbox;
 mod store;
 mod telegram;
+mod web;
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::net::Ipv4Addr;
@@ -16,9 +18,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path as RoutePath, Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
-    middleware::{self, Next},
+    extract::{DefaultBodyLimit, Path as RoutePath, Query, State},
+    http::StatusCode,
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -27,7 +29,6 @@ use octopus_protocol::{
     MainSettings, SaveMainSettings, SendMessage, valid_token,
 };
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, watch};
 
 use model::Providers;
@@ -42,7 +43,6 @@ struct StateData {
     main_model: String,
     codex: Arc<codex_plugin::Plugin>,
     applications: Vec<Application>,
-    token_hash: [u8; 32],
 }
 
 #[tokio::main]
@@ -90,8 +90,10 @@ async fn serve() -> Result<()> {
 
     let data = data_path()?;
     let _lease = lock_data(&data)?;
-    let default_model = std::env::var("OCTOPUS_MODEL").unwrap_or_default();
+    proxy::EnvProxyConfig::from_env()?;
     let providers = Arc::new(Providers::from_env()?);
+    let default_model = providers.default_model()?;
+    let web_auth = web::WebAuth::from_env(token_hash)?;
     let port: u16 = std::env::var("OCTOPUS_PORT")
         .unwrap_or_else(|_| "4180".into())
         .parse()
@@ -120,7 +122,6 @@ async fn serve() -> Result<()> {
         main_model: default_model,
         codex,
         applications,
-        token_hash,
     };
     let api = Router::new()
         .route("/overview", get(overview))
@@ -136,9 +137,13 @@ async fn serve() -> Result<()> {
         .route("/tasks/{id}", get(conversation))
         .route("/tasks/{id}/messages", post(send))
         .layer(DefaultBodyLimit::max(MESSAGE_BYTES * 6 + 4096))
-        .layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        .layer(middleware::from_fn_with_state(
+            web_auth.clone(),
+            web::authenticate_api,
+        ))
         .with_state(state.clone());
 
+    let app = web_auth.router().nest(API, api);
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     println!("Octopus listening at http://{}", listener.local_addr()?);
     let (stop, stopped) = watch::channel(false);
@@ -146,8 +151,7 @@ async fn serve() -> Result<()> {
         telegram.map(|bot| tokio::spawn(bot.run(state.store.clone(), state.queued.clone())));
     let worker = tokio::spawn(run_queue(state, sandbox, stopped));
     let mut worker = worker;
-    let server =
-        axum::serve(listener, Router::new().nest(API, api)).with_graceful_shutdown(async {
+    let server = axum::serve(listener, app).with_graceful_shutdown(async {
             let mut term =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                     .expect("SIGTERM handler");
@@ -226,31 +230,6 @@ fn lock_data(path: &Path) -> Result<File> {
     fs2::FileExt::try_lock_exclusive(&lock)
         .context("Another Octopus runtime owns this data directory")?;
     Ok(lock)
-}
-
-async fn authenticate(State(state): State<StateData>, request: Request, next: Next) -> Response {
-    let valid = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| {
-            valid_token(token)
-                && bool::from(state.token_hash.ct_eq(Sha256::digest(token).as_slice()))
-        });
-    let mut response = if valid {
-        next.run(request).await
-    } else {
-        error(StatusCode::UNAUTHORIZED, "Invalid connection token")
-    };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    response
 }
 
 async fn overview(State(state): State<StateData>) -> Response {

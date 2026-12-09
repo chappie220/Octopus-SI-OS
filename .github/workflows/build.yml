@@ -31,7 +31,7 @@ jobs:
             su builder -c "curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
             su builder -c "cd /build && . ~/.cargo/env && cargo build --release --locked -p octopus"
             su builder -c "cd /build && python3 tests/smoke.py target/release/octopus"
-            tar -czf "/out/octopus-linux-$ARCH.tar.gz" -C /build/target/release octopus -C /build LICENSE README.md
+            tar -czf "/out/octopus-linux-$ARCH.tar.gz" -C /build/target/release octopus -C /build LICENSE README.md deploy/openrc
           '
       - uses: actions/upload-artifact@v4
         with:

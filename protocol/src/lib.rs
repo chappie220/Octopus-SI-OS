@@ -100,6 +100,7 @@ pub enum ProviderKind {
     #[default]
     Ollama,
     OpenRouter,
+    OpenAI,
 }
 
 impl ProviderKind {
@@ -107,6 +108,7 @@ impl ProviderKind {
         match self {
             Self::Ollama => "ollama",
             Self::OpenRouter => "openrouter",
+            Self::OpenAI => "openai",
         }
     }
 
@@ -114,6 +116,7 @@ impl ProviderKind {
         match self {
             Self::Ollama => "Ollama",
             Self::OpenRouter => "OpenRouter",
+            Self::OpenAI => "OpenAI",
         }
     }
 }
@@ -125,7 +128,8 @@ impl std::str::FromStr for ProviderKind {
         match value {
             "ollama" => Ok(Self::Ollama),
             "openrouter" => Ok(Self::OpenRouter),
-            _ => Err("Choose ollama or openrouter"),
+            "openai" => Ok(Self::OpenAI),
+            _ => Err("Choose ollama, openrouter, or openai"),
         }
     }
 }

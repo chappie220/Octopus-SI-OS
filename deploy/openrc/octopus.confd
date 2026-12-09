@@ -1,0 +1,23 @@
+# Configuration for /etc/init.d/octopus on OpenRC (Alpine Linux / OpenRC hosts).
+# Keep secrets (OCTOPUS_TOKEN, API keys, admin password, Turnstile secret) in mode 0600
+# inside OCTOPUS_ENV_FILE (${OCTOPUS_DATA}/.env) rather than world-readable files.
+
+OCTOPUS_USER="octopus"
+OCTOPUS_GROUP="octopus"
+OCTOPUS_RELEASE_DIR="/opt/octopus"
+OCTOPUS_DATA="/var/lib/octopus"
+OCTOPUS_PORT="4180"
+
+# Environment file loaded before starting Octopus (recommended mode 0600, owned by OCTOPUS_USER)
+OCTOPUS_ENV_FILE="${OCTOPUS_DATA}/.env"
+OCTOPUS_LOG_FILE="/var/log/octopus/octopus.log"
+
+# Optional network proxy settings (can also be placed in ${OCTOPUS_ENV_FILE})
+# Supports http://, https://, socks5://, socks5h:// for HTTP/HTTPS/WS/WSS/ALL.
+# HTTP_PROXY="http://127.0.0.1:18090"
+# HTTPS_PROXY="http://127.0.0.1:18090"
+# WS_PROXY="http://127.0.0.1:18090"
+# WSS_PROXY="http://127.0.0.1:18090"
+# ALL_PROXY="socks5h://127.0.0.1:10809"
+# NO_PROXY="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+# OCTOPUS_SANDBOX_PROXY="http://127.0.0.1:18090"

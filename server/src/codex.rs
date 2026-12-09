@@ -117,6 +117,7 @@ impl Codex {
         if self.managed_runtime.is_some() {
             command.args(["-c", "cli_auth_credentials_store=\"file\""]);
         }
+        crate::proxy::forward_env_to_command(&mut command);
         command
     }
 

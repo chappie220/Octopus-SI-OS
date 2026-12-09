@@ -414,15 +414,13 @@ async fn install_runtime(destination: &Path) -> Result<()> {
     let stage = tempfile::tempdir_in(root)?;
     let url =
         format!("https://registry.npmjs.org/@openai/codex/-/codex-{VERSION}-linux-{variant}.tgz");
-    let mut response = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(240))
-        .build()?
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?;
+    let client = crate::proxy::build_client(
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(240)),
+    )?;
+    let mut response = client.get(url).send().await?.error_for_status()?;
     let archive = stage.path().join("codex.tgz");
     let mut file = tokio::fs::File::create(&archive).await?;
     let mut hash = Sha512::new();

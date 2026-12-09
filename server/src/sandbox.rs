@@ -6,13 +6,12 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::Url;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use uuid::Uuid;
 
-use crate::store::Store;
+use crate::{proxy, store::Store};
 
 pub const IMAGE: &str = "docker.io/library/debian:bookworm-slim";
 const OUTPUT_LIMIT: usize = 16 * 1024;
@@ -20,8 +19,6 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(630);
 const CONTROL_LIMIT: Duration = Duration::from_secs(15);
 const SITE_PORT: &str = "8080";
 const WORKSPACE_LABEL: &str = "io.octopus.workspace";
-const HOST_ALIAS: &str = "host.containers.internal";
-const NO_PROXY: &str = "localhost,127.0.0.1,::1,host.containers.internal";
 const PASTA_LOOPBACK: &str = "\
     [containers]\nhost_containers_internal_ip = \"169.254.1.2\"\n\
     [network]\npasta_options = [{append = true}, \"--map-host-loopback\", \"169.254.1.2\"]\n";
@@ -101,28 +98,12 @@ impl Sandbox {
     }
 
     pub async fn run(&self, shell: &str) -> Result<String> {
-        let proxy = match std::env::var("OCTOPUS_SANDBOX_PROXY") {
-            Ok(value) if !value.is_empty() => Some(proxy_url(&value)?),
-            Ok(_) | Err(std::env::VarError::NotPresent) => None,
-            Err(_) => bail!("OCTOPUS_SANDBOX_PROXY must be UTF-8"),
-        };
+        let proxy_env = proxy::sandbox_proxy_env()?;
         self.start().await?;
         let mut command = podman()?;
         command.args(["exec", "--env=SHELL=/bin/bash"]);
-        if let Some(url) = proxy {
-            for key in [
-                "http_proxy",
-                "https_proxy",
-                "all_proxy",
-                "HTTP_PROXY",
-                "HTTPS_PROXY",
-                "ALL_PROXY",
-            ] {
-                command.env(key, url.as_str()).args(["--env", key]);
-            }
-            for key in ["no_proxy", "NO_PROXY"] {
-                command.env(key, NO_PROXY).args(["--env", key]);
-            }
+        for (key, value) in &proxy_env {
+            command.env(key, value).args(["--env", key]);
         }
         command.args([
             &self.name,
@@ -335,19 +316,6 @@ impl Sandbox {
         );
         Ok(())
     }
-}
-
-fn proxy_url(value: &str) -> Result<Url> {
-    let mut url = Url::parse(value).context("Invalid OCTOPUS_SANDBOX_PROXY URL")?;
-    ensure!(
-        matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") && url.host().is_some(),
-        "OCTOPUS_SANDBOX_PROXY must be an HTTP, HTTPS, or SOCKS5 proxy URL"
-    );
-    if matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
-        url.set_host(Some(HOST_ALIAS))
-            .context("Invalid container host alias")?;
-    }
-    Ok(url)
 }
 
 async fn control(args: &[&str]) -> Result<String> {

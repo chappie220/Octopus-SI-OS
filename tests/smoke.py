@@ -25,10 +25,20 @@ class ModelFixture(BaseHTTPRequestHandler):
         self.wfile.write(b"Reached host loopback")
 
     def do_POST(self):
-        assert self.path == "/api/chat"
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         trail = [m["content"] for m in request["messages"] if m["role"] == "user"]
-        response = {"message": {"role": "assistant", "content": " | ".join(trail)}}
+        if self.path == "/api/chat":
+            response = {"message": {"role": "assistant", "content": " | ".join(trail)}}
+        elif self.path == "/v1/chat/completions":
+            assert self.headers.get("Authorization") == "Bearer sk-smoke", self.headers.get("Authorization")
+            response = {
+                "choices": [
+                    {"message": {"role": "assistant", "content": "openai: " + " | ".join(trail)}}
+                ]
+            }
+        else:
+            self.send_error(404)
+            return
         body = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -54,9 +64,29 @@ def check(binary, sandbox):
         token = secrets.token_hex(32)
         env = dict(os.environ, OCTOPUS_DATA=data, OCTOPUS_PORT="0", OCTOPUS_TOKEN=token,
                    OCTOPUS_MODEL="fixture", OCTOPUS_OLLAMA_URL=f"http://127.0.0.1:{model.server_port}")
-        env.pop("OCTOPUS_PROVIDER", None)
-        env.pop("OCTOPUS_OPENROUTER_API_KEY", None)
-        env.pop("OCTOPUS_SANDBOX_PROXY", None)
+        for key in (
+            "OCTOPUS_PROVIDER",
+            "OCTOPUS_OPENROUTER_API_KEY",
+            "OCTOPUS_PROVIDER_OPENROUTER_API_KEY",
+            "OCTOPUS_OPENAI_API_KEY",
+            "OCTOPUS_OPENAI_BASE_URL",
+            "OCTOPUS_PROVIDER_OPENAI_API_KEY",
+            "OCTOPUS_PROVIDER_OPENAI_API_BASE_URL",
+            "OCTOPUS_PROVIDER_OPENAI_API_MODEL",
+            "OCTOPUS_AGENT_PUBLIC_ORIGIN",
+            "OCTOPUS_CLIENT_ADMIN_USERNAME",
+            "OCTOPUS_CLIENT_ADMIN_SECRET",
+            "OCTOPUS_TURNSTILE_SITE_KEY",
+            "OCTOPUS_TURNSTILE_SECRET_KEY",
+            "OCTOPUS_SANDBOX_PROXY",
+            "HTTP_PROXY", "http_proxy",
+            "HTTPS_PROXY", "https_proxy",
+            "WS_PROXY", "ws_proxy",
+            "WSS_PROXY", "wss_proxy",
+            "ALL_PROXY", "all_proxy",
+            "NO_PROXY", "no_proxy",
+        ):
+            env.pop(key, None)
 
         def start():
             runtime = subprocess.Popen([binary, "serve"], env=env, stdout=subprocess.PIPE, text=True)
@@ -81,19 +111,23 @@ def check(binary, sandbox):
         runtime, origin = start()
         container = None
         try:
-            def request(path, body=None, *, auth=True, status=200):
+            def request(path, body=None, *, auth=True, status=200, extra_headers=None, expect_json=True):
                 headers = {"Authorization": f"Bearer {token}"} if auth else {}
+                if extra_headers:
+                    headers.update(extra_headers)
                 if body is not None:
                     headers["Content-Type"] = "application/json"
-                request = Request(origin + path, headers=headers,
-                                  data=json.dumps(body).encode() if body is not None else None)
+                req = Request(origin + path, headers=headers,
+                              data=json.dumps(body).encode() if body is not None else None)
                 try:
-                    response = urlopen(request, timeout=4)
+                    response = urlopen(req, timeout=4)
                 except HTTPError as error:
                     assert error.code == status, (path, error.code, error.read())
-                    return
+                    return None
                 with response:
                     assert response.status == status, path
+                    if not expect_json:
+                        return response.read(), response.headers
                     return json.load(response)
 
             def settled(task, expected="completed", timeout=90):
@@ -106,7 +140,35 @@ def check(binary, sandbox):
                     time.sleep(0.1)
                 raise AssertionError("Task did not settle")
 
-            request("/", auth=False, status=404)
+            html, html_headers = request("/", auth=False, status=200, expect_json=False)
+            assert b"<title>Octopus</title>" in html
+            assert "default-src 'self'" in html_headers.get("Content-Security-Policy", "")
+            for asset in ("/assets/app.css", "/assets/app.js", "/assets/octopus-glyph.png"):
+                data_bytes, _ = request(asset, auth=False, status=200, expect_json=False)
+                assert len(data_bytes) > 0, asset
+
+            auth_cfg = request("/auth/config", auth=False, status=200)
+            assert auth_cfg == {
+                "authenticated": False,
+                "token_login": True,
+                "admin_login": False,
+                "turnstile_site_key": None,
+            }, auth_cfg
+            login_req = Request(
+                origin + "/auth/token",
+                headers={"Content-Type": "application/json", "X-Octopus-Web": "1"},
+                data=json.dumps({"token": token}).encode(),
+            )
+            with urlopen(login_req, timeout=4) as login_res:
+                assert login_res.status == 200
+                cookie_header = login_res.headers.get("Set-Cookie", "")
+                assert "octopus_session=" in cookie_header and "HttpOnly" in cookie_header
+                session_cookie = cookie_header.split(";", 1)[0]
+            cookie_overview = request("/api/v1/overview", auth=False, extra_headers={"Cookie": session_cookie})
+            assert cookie_overview["provider"] == "Ollama"
+            request("/auth/logout", {}, auth=False, extra_headers={"Cookie": session_cookie, "X-Octopus-Web": "1"})
+            request("/api/v1/overview", auth=False, status=401, extra_headers={"Cookie": session_cookie})
+
             request("/api/v1/overview", auth=False, status=401)
             overview = request("/api/v1/overview")
             assert overview["provider"] == "Ollama"
@@ -167,12 +229,19 @@ def check(binary, sandbox):
             if sandbox:
                 site_ready(address)
                 env["OCTOPUS_SANDBOX_PROXY"] = f"http://127.0.0.1:{model.server_port}"
-            env.update(OCTOPUS_PROVIDER="openrouter", OCTOPUS_OPENROUTER_API_KEY="fixture-key")
+            env.update(
+                OCTOPUS_PROVIDER="openrouter",
+                OCTOPUS_OPENROUTER_API_KEY="fixture-key",
+                OCTOPUS_OPENAI_API_KEY="sk-smoke",
+                OCTOPUS_OPENAI_BASE_URL=f"http://127.0.0.1:{model.server_port}/v1",
+                OCTOPUS_CLIENT_ADMIN_USERNAME="operator",
+                OCTOPUS_CLIENT_ADMIN_SECRET="supersecret123",
+            )
             runtime, origin = start()
             assert request("/api/v1/tasks/" + task["id"])["task"]["status"] == "completed"
             overview = request("/api/v1/overview")
             assert overview["provider"] == "OpenRouter"
-            assert overview["providers"] == ["ollama", "openrouter"]
+            assert overview["providers"] == ["ollama", "openrouter", "openai"]
             agents = {a["id"]: a for a in overview["agents"]}
             assert agents["octopus"]["provider"] == "openrouter"
             assert agents[agent["id"]]["provider"] == "ollama"
@@ -182,9 +251,39 @@ def check(binary, sandbox):
                 "instructions": "", "workspace_commands": False,
             })
             assert router_agent["provider"] == "openrouter"
+            openai_agent = request("/api/v1/agents", {
+                "name": "OpenAI", "model": "gpt-6-luna", "provider": "openai",
+                "instructions": "", "workspace_commands": False,
+            })
+            assert openai_agent["provider"] == "openai"
+            openai_task = {
+                "id": str(uuid4()), "title": "OpenAI Task", "project_id": project["id"],
+                "agent_id": openai_agent["id"], "text": "ping openai", "action": "chat",
+            }
+            assert request("/api/v1/tasks", openai_task)["id"] == openai_task["id"]
+            assert settled(openai_task["id"])[-1]["text"] == "openai: ping openai"
+            auth_cfg = request("/auth/config", auth=False)
+            assert auth_cfg["admin_login"] is True
+            request(
+                "/auth/login",
+                {"username": "operator", "password": "wrongpassword"},
+                auth=False,
+                status=401,
+                extra_headers={"X-Octopus-Web": "1"},
+            )
+            admin_login = Request(
+                origin + "/auth/login",
+                headers={"Content-Type": "application/json", "X-Octopus-Web": "1"},
+                data=json.dumps({"username": "operator", "password": "supersecret123"}).encode(),
+            )
+            with urlopen(admin_login, timeout=4) as admin_res:
+                assert admin_res.status == 200
+                admin_cookie = admin_res.headers.get("Set-Cookie", "").split(";", 1)[0]
+                assert admin_cookie.startswith("octopus_session=")
+            assert request("/api/v1/overview", auth=False, extra_headers={"Cookie": admin_cookie})["provider"] == "OpenRouter"
             request(f"/api/v1/tasks/{task['id']}/messages", {"id": str(uuid4()), "text": "third"})
             assert settled(task["id"])[-1]["text"] == "first | second | third"
-            print("Verified task lifecycle, Ollama, legacy data migration, and per-Agent provider selection.")
+            print("Verified WebUI auth, OpenAI API, task lifecycle, Ollama, legacy data migration, and per-Agent provider selection.")
             if sandbox:
                 assert command("set -eu; command -v busybox >/dev/null; cat proof") == "shared"
                 assert command("busybox wget -qO- http://octopus-proxy.invalid/host-check") == "Reached host loopback"

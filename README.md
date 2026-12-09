@@ -1,9 +1,9 @@
 # Octopus
 
 Octopus 把持久化的 Home 对话、Projects、Agents 和 Tasks 放到 Linux 服务端，
-由原生 Android 和 Windows 客户端操作。服务端、任务队列、数据存储、模型适配和
-两端共用的客户端状态都用 Rust 实现。Windows 使用原生窗口和 Rust 绘制组件，
-Android 宿主通过 JNI 把 Rust 生成的界面模型渲染为系统控件。
+由内嵌 WebUI 以及原生 Android 和 Windows 客户端操作。服务端、任务队列、数据存储、模型适配、
+网络代理和两端共用的客户端状态都用 Rust 实现，单二进制自带零 Node 依赖的 WebUI。Windows 使用
+原生窗口和 Rust 绘制组件，Android 宿主通过 JNI 把 Rust 生成的界面模型渲染为系统控件。
 
 ## Linux
 
@@ -40,13 +40,77 @@ export OCTOPUS_MODEL=openrouter/auto
 ./octopus serve
 ```
 
-两种提供方可以同时配置。在客户端的 **Tasks → Agents → +** 中选择提供方并填写模型
-ID。手动创建的 Agent 保留自己的提供方。启用工作区命令时，请选择支持工具调用的模型。
+### OpenAI API（及兼容网关）
 
-将生成的连接令牌输入客户端。只运行容器命令时，可以省略模型配置。
-API 在 `127.0.0.1:4180` 监听，可通过
-`OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS 反向代理，把 `/api/v1/`
-和 Authorization 请求头转发到服务端。
+设置 `OCTOPUS_OPENAI_API_KEY`（兼容 `OCTOPUS_PROVIDER_OPENAI_API_KEY`），可选通过
+`OCTOPUS_OPENAI_BASE_URL`（兼容 `OCTOPUS_PROVIDER_OPENAI_API_BASE_URL`，默认
+`https://api.openai.com/v1`）指向 OpenAI 兼容网关：
+
+```sh
+export OCTOPUS_TOKEN="$(openssl rand -hex 32)"
+export OCTOPUS_PROVIDER=openai
+export OCTOPUS_OPENAI_API_KEY="sk-..."
+export OCTOPUS_OPENAI_BASE_URL="https://api.openai.com/v1"
+export OCTOPUS_MODEL="gpt-6-luna"
+./octopus serve
+```
+
+三种提供方（Ollama、OpenRouter、OpenAI）可以同时配置。在客户端或 WebUI 的
+**Tasks → Agents → +** 中选择提供方并填写模型 ID。手动创建的 Agent 保留自己的提供方。
+启用工作区命令时，请选择支持工具调用的模型。
+
+将生成的连接令牌输入客户端或浏览器 WebUI。只运行容器命令时，可以省略模型配置。
+服务端在 `127.0.0.1:4180` 监听，可通过 `OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS
+反向代理，将 `/`、`/auth/`、`/assets/`、`/api/v1/` 以及 `Host`、`Origin`、
+`Authorization`、`Cookie` 请求头转发到服务端。
+
+## WebUI 与登录保护
+
+启动 `./octopus serve` 后直接打开 `http://127.0.0.1:4180/`（或反向代理后的 HTTPS 地址）即可使用内嵌 WebUI：
+
+- 默认支持使用 64 位十六进制 `OCTOPUS_TOKEN` 登录（签发 `HttpOnly; SameSite=Strict` 会话 Cookie），同时保留 `/api/v1/` 的 `Authorization: Bearer` 鉴权供 Android 和 Windows 客户端使用。
+- 可选启用管理员账号密码登录与 Cloudflare Turnstile 人机验证（任一成对变量缺失时启动 fail-closed）：
+
+```sh
+export OCTOPUS_AGENT_PUBLIC_ORIGIN="https://agent.example.com"
+export OCTOPUS_CLIENT_ADMIN_USERNAME="operator"
+export OCTOPUS_CLIENT_ADMIN_SECRET="your-strong-password"
+export OCTOPUS_TURNSTILE_SITE_KEY="0x..."
+export OCTOPUS_TURNSTILE_SECRET_KEY="0x..."
+```
+
+## 网络代理
+
+服务端所有出站请求（OpenAI / OpenRouter / Ollama、Telegram Bot API、Codex CLI 下载与运行、
+Cloudflare Turnstile 校验）均支持标准代理环境变量（大写优先于小写），支持 `http://`、
+`https://`、`socks5://`、`socks5h://` 及用户名密码认证，非法代理地址会在启动时 fail-closed：
+
+```sh
+export HTTP_PROXY="http://127.0.0.1:18090"
+export HTTPS_PROXY="http://127.0.0.1:18090"
+export WS_PROXY="http://127.0.0.1:18090"
+export WSS_PROXY="http://127.0.0.1:18090"
+export ALL_PROXY="socks5h://127.0.0.1:10809"
+export NO_PROXY="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+# 可选：为 Telegram 单独指定代理
+# export OCTOPUS_TELEGRAM_PROXY="socks5h://127.0.0.1:10809"
+```
+
+## Alpine OpenRC 部署
+
+使用 `deploy/openrc/install-openrc.sh` 安装 OpenRC 服务脚本：
+
+```sh
+sudo sh deploy/openrc/install-openrc.sh /opt/octopus /var/lib/octopus octopus octopus
+```
+
+将密钥（`OCTOPUS_TOKEN`、API Key、管理员密码、Turnstile 密钥、代理配置等）写入
+`/var/lib/octopus/.env`（权限 `0600`，属主 `octopus`），然后启动：
+
+```sh
+rc-service octopus start
+rc-service octopus status
+```
 
 ## 主模型设置
 
@@ -144,8 +208,9 @@ podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
 
 容器使用独立的网络命名空间。容器内访问 `host.containers.internal` 可以连接宿主上监听
 IPv4 回环地址的服务，例如 `http://host.containers.internal:7890`。
-在 Octopus 服务进程的环境中设置以下变量，工作区命令及其子进程就会收到标准的代理环境变量，
-包括 APT 使用的 `http_proxy` 和 `https_proxy`。
+在 Octopus 服务进程的环境中设置 `OCTOPUS_SANDBOX_PROXY`，或直接设置标准宿主机代理
+`HTTP_PROXY` / `HTTPS_PROXY` / `WS_PROXY` / `WSS_PROXY` / `ALL_PROXY` / `NO_PROXY`，工作区命令及其子进程就会收到标准的代理环境变量，
+且指向 `127.0.0.1` / `localhost` 的代理地址会自动改写为 `host.containers.internal`：
 
 ```sh
 export OCTOPUS_SANDBOX_PROXY=http://127.0.0.1:7890

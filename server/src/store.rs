@@ -34,7 +34,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS agents(
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
                 instructions TEXT NOT NULL, commands INTEGER NOT NULL CHECK(commands IN (0, 1)),
-                provider TEXT NOT NULL DEFAULT 'ollama' CHECK(provider IN ('ollama', 'openrouter'))
+                provider TEXT NOT NULL DEFAULT 'ollama' CHECK(provider IN ('ollama', 'openrouter', 'openai'))
              );
              CREATE TABLE IF NOT EXISTS tasks(
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, project TEXT NOT NULL REFERENCES projects(id),
@@ -59,6 +59,11 @@ impl Store {
              );
              INSERT OR IGNORE INTO projects(id, name) VALUES ('home', 'Home');",
         )?;
+        let agents_sql: String = db.query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='agents'",
+            [],
+            |row| row.get(0),
+        )?;
         let has_provider: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name='provider')",
             [],
@@ -67,7 +72,23 @@ impl Store {
         if !has_provider {
             db.execute_batch(
                 "ALTER TABLE agents ADD COLUMN provider TEXT NOT NULL DEFAULT 'ollama'
-                 CHECK(provider IN ('ollama', 'openrouter'));",
+                 CHECK(provider IN ('ollama', 'openrouter', 'openai'));",
+            )?;
+        } else if !agents_sql.contains("'openai'") {
+            db.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 BEGIN;
+                 CREATE TABLE agents_next(
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+                    instructions TEXT NOT NULL, commands INTEGER NOT NULL CHECK(commands IN (0, 1)),
+                    provider TEXT NOT NULL DEFAULT 'ollama' CHECK(provider IN ('ollama', 'openrouter', 'openai'))
+                 );
+                 INSERT INTO agents_next (id, name, model, instructions, commands, provider)
+                 SELECT id, name, model, instructions, commands, provider FROM agents;
+                 DROP TABLE agents;
+                 ALTER TABLE agents_next RENAME TO agents;
+                 COMMIT;
+                 PRAGMA foreign_keys = ON;",
             )?;
         }
         db.execute(
@@ -507,5 +528,44 @@ fn action_text(action: Action) -> &'static str {
     match action {
         Action::Chat => "chat",
         Action::Command => "command",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_two_provider_agents_table_to_accept_openai() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("octopus.sqlite3");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE agents(
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+                    instructions TEXT NOT NULL, commands INTEGER NOT NULL CHECK(commands IN (0, 1)),
+                    provider TEXT NOT NULL DEFAULT 'ollama' CHECK(provider IN ('ollama', 'openrouter'))
+                 );
+                 INSERT INTO projects VALUES ('home', 'Home');
+                 INSERT INTO agents VALUES ('octopus', 'Octopus', 'old', '', 0, 'openrouter');",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path, "gpt-6-luna", ProviderKind::OpenAI).unwrap();
+        let created = store
+            .create_agent(
+                CreateAgent {
+                    name: "OpenAI Agent".into(),
+                    model: "gpt-6-luna".into(),
+                    provider: Some(ProviderKind::OpenAI),
+                    instructions: String::new(),
+                    workspace_commands: false,
+                },
+                ProviderKind::OpenAI,
+            )
+            .unwrap();
+        assert_eq!(created.provider, ProviderKind::OpenAI);
     }
 }

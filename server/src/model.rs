@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     codex::{self, Codex},
+    proxy::{self, ProxiedClient},
     sandbox::Sandbox,
     store::{Job, Store},
 };
@@ -20,6 +21,7 @@ use crate::{
 const MAX_TOOL_CALLS: usize = 4;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
 const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/chat/completions";
+const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
 pub struct Providers {
     backends: Vec<Backend>,
@@ -29,7 +31,7 @@ pub struct Providers {
 struct Backend {
     kind: ProviderKind,
     endpoint: Url,
-    client: Client,
+    client: ProxiedClient,
     authorization: Option<HeaderValue>,
     capabilities: Mutex<Option<(String, Instant, ModelCapabilities)>>,
 }
@@ -94,24 +96,44 @@ struct Reply {
 impl Providers {
     pub fn from_env() -> Result<Self> {
         let mut backends = Vec::new();
-        if let Ok(origin) = std::env::var("OCTOPUS_OLLAMA_URL") {
+        if let Some(origin) = env_var("OCTOPUS_OLLAMA_URL")? {
             backends.push(Backend::new(
                 ProviderKind::Ollama,
                 ollama_endpoint(&origin)?,
                 None,
+                "OCTOPUS_OLLAMA_URL",
             )?);
         }
-        if let Ok(key) = std::env::var("OCTOPUS_OPENROUTER_API_KEY") {
+        if let Some(key) = env_var_with_alias(
+            "OCTOPUS_OPENROUTER_API_KEY",
+            "OCTOPUS_PROVIDER_OPENROUTER_API_KEY",
+        )? {
             backends.push(Backend::new(
                 ProviderKind::OpenRouter,
                 Url::parse(OPENROUTER_ENDPOINT)?,
                 Some(&key),
+                "OCTOPUS_OPENROUTER_API_KEY",
+            )?);
+        }
+        if let Some(key) =
+            env_var_with_alias("OCTOPUS_OPENAI_API_KEY", "OCTOPUS_PROVIDER_OPENAI_API_KEY")?
+        {
+            let base = env_var_with_alias(
+                "OCTOPUS_OPENAI_BASE_URL",
+                "OCTOPUS_PROVIDER_OPENAI_API_BASE_URL",
+            )?
+            .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.into());
+            backends.push(Backend::new(
+                ProviderKind::OpenAI,
+                openai_endpoint(&base)?,
+                Some(&key),
+                "OCTOPUS_OPENAI_API_KEY",
             )?);
         }
         let default = match std::env::var("OCTOPUS_PROVIDER") {
             Ok(value) => {
                 let kind: ProviderKind = value.parse().map_err(|_| {
-                    anyhow::anyhow!("OCTOPUS_PROVIDER must be ollama or openrouter")
+                    anyhow::anyhow!("OCTOPUS_PROVIDER must be ollama, openrouter, or openai")
                 })?;
                 ensure!(
                     backends.iter().any(|backend| backend.kind == kind),
@@ -126,6 +148,18 @@ impl Providers {
             Err(error) => return Err(error).context("Invalid OCTOPUS_PROVIDER"),
         };
         Ok(Self { backends, default })
+    }
+
+    pub fn default_model(&self) -> Result<String> {
+        if let Some(model) = env_var("OCTOPUS_MODEL")? {
+            return Ok(model);
+        }
+        if self.default == ProviderKind::OpenAI
+            && let Some(model) = env_var("OCTOPUS_PROVIDER_OPENAI_API_MODEL")?
+        {
+            return Ok(model);
+        }
+        Ok(String::new())
     }
 
     pub fn available(&self) -> Vec<ProviderKind> {
@@ -151,6 +185,35 @@ impl Providers {
     }
 }
 
+fn env_var(key: &str) -> Result<Option<String>> {
+    match std::env::var(key) {
+        Ok(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("Invalid {key}")),
+    }
+}
+
+fn env_var_with_alias(primary: &str, alias: &str) -> Result<Option<String>> {
+    match (env_var(primary)?, env_var(alias)?) {
+        (Some(a), Some(b)) => {
+            ensure!(
+                a == b,
+                "{primary} and {alias} are both set with different values"
+            );
+            Ok(Some(a))
+        }
+        (Some(value), None) | (None, Some(value)) => Ok(Some(value)),
+        (None, None) => Ok(None),
+    }
+}
+
 fn ollama_endpoint(origin: &str) -> Result<Url> {
     let mut endpoint = Url::parse(origin).context("Invalid OCTOPUS_OLLAMA_URL")?;
     let localhost = matches!(
@@ -171,24 +234,68 @@ fn ollama_endpoint(origin: &str) -> Result<Url> {
     Ok(endpoint)
 }
 
+fn openai_endpoint(base: &str) -> Result<Url> {
+    let mut endpoint = Url::parse(base).context("Invalid OCTOPUS_OPENAI_BASE_URL")?;
+    ensure!(
+        matches!(endpoint.scheme(), "https" | "http")
+            && endpoint.host().is_some()
+            && endpoint.username().is_empty()
+            && endpoint.password().is_none()
+            && endpoint.query().is_none()
+            && endpoint.fragment().is_none(),
+        "OCTOPUS_OPENAI_BASE_URL must be an HTTP or HTTPS URL without credentials, query, or fragment",
+    );
+    let trimmed = endpoint.path().trim_end_matches('/');
+    let path = if trimmed.ends_with("/chat/completions") {
+        trimmed.to_owned()
+    } else if trimmed.is_empty() {
+        "/v1/chat/completions".into()
+    } else {
+        format!("{trimmed}/chat/completions")
+    };
+    endpoint.set_path(&path);
+    Ok(endpoint)
+}
+
 impl Backend {
-    fn new(kind: ProviderKind, endpoint: Url, key: Option<&str>) -> Result<Self> {
+    fn new(kind: ProviderKind, endpoint: Url, key: Option<&str>, key_env: &str) -> Result<Self> {
+        let client = proxy::build_client(
+            Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(120)),
+        )?;
+        Self::with_client(kind, endpoint, key, key_env, client)
+    }
+
+    #[cfg(test)]
+    fn new_direct(kind: ProviderKind, endpoint: Url, key: Option<&str>) -> Result<Self> {
+        let client = proxy::build_client_direct(
+            Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(120)),
+        )?;
+        Self::with_client(kind, endpoint, key, "API_KEY", client)
+    }
+
+    fn with_client(
+        kind: ProviderKind,
+        endpoint: Url,
+        key: Option<&str>,
+        key_env: &str,
+        client: ProxiedClient,
+    ) -> Result<Self> {
         let authorization = key
             .map(|key| {
                 let key = key.trim();
-                ensure!(!key.is_empty(), "OCTOPUS_OPENROUTER_API_KEY is empty");
+                ensure!(!key.is_empty(), "{key_env} is empty");
                 let mut value = HeaderValue::from_str(&format!("Bearer {key}"))
-                    .context("Invalid OCTOPUS_OPENROUTER_API_KEY")?;
+                    .with_context(|| format!("Invalid {key_env}"))?;
                 value.set_sensitive(true);
                 Ok::<_, anyhow::Error>(value)
             })
             .transpose()?;
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(120))
-            .build()?;
         Ok(Self {
             kind,
             endpoint,
@@ -207,23 +314,33 @@ impl Backend {
         {
             return Ok(capabilities.clone());
         }
-        let mut url = self.endpoint.clone();
-        let request = match self.kind {
+        let capabilities = match self.kind {
             ProviderKind::Ollama => {
+                let mut url = self.endpoint.clone();
                 url.set_path("/api/show");
-                self.client.post(url).json(&json!({"model": model}))
+                let value = self
+                    .request_json(
+                        self.client
+                            .post(url)
+                            .json(&json!({"model": model}))
+                            .timeout(Duration::from_secs(8)),
+                        12 * 1024 * 1024,
+                    )
+                    .await?;
+                ollama_capabilities(&value)
             }
             ProviderKind::OpenRouter => {
+                let mut url = self.endpoint.clone();
                 url.set_path("/api/v1/models");
-                self.client.get(url)
+                let value = self
+                    .request_json(
+                        self.client.get(url).timeout(Duration::from_secs(8)),
+                        12 * 1024 * 1024,
+                    )
+                    .await?;
+                openrouter_capabilities(&value, model)
             }
-        };
-        let value = self
-            .request_json(request.timeout(Duration::from_secs(8)), 12 * 1024 * 1024)
-            .await?;
-        let capabilities = match self.kind {
-            ProviderKind::Ollama => ollama_capabilities(&value),
-            ProviderKind::OpenRouter => openrouter_capabilities(&value, model),
+            ProviderKind::OpenAI => openai_capabilities(),
         };
         *cache = Some((model.into(), Instant::now(), capabilities.clone()));
         Ok(capabilities)
@@ -244,11 +361,16 @@ impl Backend {
         });
         match self.kind {
             ProviderKind::Ollama => payload["options"] = json!({"num_predict": 2048}),
-            ProviderKind::OpenRouter => payload["max_completion_tokens"] = json!(2048),
+            ProviderKind::OpenRouter | ProviderKind::OpenAI => {
+                payload["max_completion_tokens"] = json!(2048);
+            }
         }
         match (self.kind, reasoning) {
             (ProviderKind::Ollama, Some(value)) => payload["think"] = json!(value),
-            (ProviderKind::OpenRouter, Some(ReasoningValue::Level(effort))) => {
+            (
+                ProviderKind::OpenRouter | ProviderKind::OpenAI,
+                Some(ReasoningValue::Level(effort)),
+            ) => {
                 payload["reasoning_effort"] = json!(effort);
                 if effort != "none" {
                     payload["max_completion_tokens"] = json!(8192);
@@ -279,9 +401,11 @@ impl Backend {
                 payload["tools"] = json!(declarations);
                 if self.kind == ProviderKind::OpenRouter {
                     payload["provider"] = json!({"require_parameters": true});
-                    if remaining == 0 {
-                        payload["tool_choice"] = json!("none");
-                    }
+                }
+                if matches!(self.kind, ProviderKind::OpenRouter | ProviderKind::OpenAI)
+                    && remaining == 0
+                {
+                    payload["tool_choice"] = json!("none");
                 }
             }
         }
@@ -331,13 +455,13 @@ impl Backend {
         let label = self.kind.label();
         let message = match self.kind {
             ProviderKind::Ollama => &reply["message"],
-            ProviderKind::OpenRouter => &reply["choices"][0]["message"],
+            ProviderKind::OpenRouter | ProviderKind::OpenAI => &reply["choices"][0]["message"],
         };
         ensure!(
             message.is_object(),
             "{label} did not return an assistant message"
         );
-        let content = message["content"].as_str().map(str::to_owned);
+        let content = extract_message_content(&message["content"]);
         let calls: Option<Vec<WireCall>> = serde_json::from_value(message["tool_calls"].clone())
             .with_context(|| format!("{label} returned invalid tool calls"))?;
         let calls = calls.unwrap_or_default();
@@ -349,22 +473,23 @@ impl Backend {
         let mut verified = Vec::with_capacity(calls.len());
         for call in calls {
             let args = match self.kind {
-                ProviderKind::OpenRouter => {
+                ProviderKind::OpenRouter | ProviderKind::OpenAI => {
                     let id = call
                         .id
                         .as_deref()
                         .filter(|id| !id.trim().is_empty())
-                        .context("OpenRouter tool call has no ID")?;
+                        .with_context(|| format!("{label} tool call has no ID"))?;
                     ensure!(
                         call.kind.as_deref() == Some("function") && ids.insert(id.to_owned()),
-                        "OpenRouter returned an unexpected or duplicate tool call"
+                        "{label} returned an unexpected or duplicate tool call"
                     );
                     let encoded = call
                         .function
                         .arguments
                         .as_str()
-                        .context("OpenRouter tool arguments must be a JSON string")?;
-                    serde_json::from_str(encoded).context("Invalid OpenRouter tool arguments")?
+                        .with_context(|| format!("{label} tool arguments must be a JSON string"))?;
+                    serde_json::from_str(encoded)
+                        .with_context(|| format!("Invalid {label} tool arguments"))?
                 }
                 ProviderKind::Ollama => call.function.arguments,
             };
@@ -408,10 +533,40 @@ impl Backend {
             ProviderKind::Ollama => json!({
                 "role": "tool", "tool_name": call.action.name(), "content": content,
             }),
-            ProviderKind::OpenRouter => json!({
+            ProviderKind::OpenRouter | ProviderKind::OpenAI => json!({
                 "role": "tool", "tool_call_id": call.id, "content": content,
             }),
         }
+    }
+}
+
+fn extract_message_content(value: &Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        return Some(text.to_owned());
+    }
+    let parts = value.as_array()?;
+    let joined: String = parts
+        .iter()
+        .filter_map(|part| {
+            if part["type"] == "text" {
+                part["text"].as_str()
+            } else {
+                None
+            }
+        })
+        .collect();
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn openai_capabilities() -> ModelCapabilities {
+    ModelCapabilities {
+        reasoning_values: ["none", "minimal", "low", "medium", "high", "xhigh"]
+            .into_iter()
+            .map(|level| ReasoningValue::Level(level.into()))
+            .collect(),
+        reasoning_default: None,
+        web_search: false,
+        tools: Some(true),
     }
 }
 
@@ -675,7 +830,7 @@ mod tests {
             }));
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let provider =
-            Backend::new(ProviderKind::OpenRouter, endpoint, Some("fixture-key")).unwrap();
+            Backend::new_direct(ProviderKind::OpenRouter, endpoint, Some("fixture-key")).unwrap();
         let capabilities = provider
             .capabilities("fixture/search", false)
             .await
@@ -785,7 +940,7 @@ mod tests {
         );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let provider =
-            Backend::new(ProviderKind::OpenRouter, endpoint, Some("fixture-key")).unwrap();
+            Backend::new_direct(ProviderKind::OpenRouter, endpoint, Some("fixture-key")).unwrap();
         let reply = provider
             .reply(
                 "fixture/model",
@@ -831,6 +986,128 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply.content.as_deref(), Some("tool result received"));
+        server.abort();
+    }
+
+    #[test]
+    fn openai_endpoint_normalizes_paths_and_rejects_invalid_urls() {
+        assert_eq!(
+            openai_endpoint("https://api.openai.com/v1").unwrap().as_str(),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            openai_endpoint("https://gateway.example/openai/v1/")
+                .unwrap()
+                .as_str(),
+            "https://gateway.example/openai/v1/chat/completions"
+        );
+        assert_eq!(
+            openai_endpoint("http://127.0.0.1:8000").unwrap().as_str(),
+            "http://127.0.0.1:8000/v1/chat/completions"
+        );
+        assert_eq!(
+            openai_endpoint("https://api.openai.com/v1/chat/completions")
+                .unwrap()
+                .as_str(),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert!(openai_endpoint("ftp://api.openai.com/v1").is_err());
+        assert!(openai_endpoint("https://user:pass@api.openai.com/v1").is_err());
+        assert!(openai_endpoint("https://api.openai.com/v1?foo=bar").is_err());
+    }
+
+    #[tokio::test]
+    async fn openai_chat_reasoning_and_tool_round_trip() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Url::parse(&format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap(),
+        ))
+        .unwrap();
+        let router = Router::new().route(
+            "/v1/chat/completions",
+            post(|headers: HeaderMap, Json(payload): Json<Value>| async move {
+                assert_eq!(headers[AUTHORIZATION], "Bearer sk-fixture");
+                assert_eq!(payload["model"], "gpt-6-luna");
+                assert_eq!(payload["stream"], false);
+                assert!(payload.get("provider").is_none());
+                let messages = payload["messages"].as_array().unwrap();
+                let last = messages.last().unwrap();
+                let response = if last["content"] == "hello" {
+                    assert_eq!(payload["reasoning_effort"], "medium");
+                    assert_eq!(payload["max_completion_tokens"], 8192);
+                    json!({"role": "assistant", "content": [{"type": "text", "text": "hello from openai"}]})
+                } else if last["role"] == "tool" {
+                    assert_eq!(last["tool_call_id"], "call_openai_1");
+                    assert_eq!(last["content"], "ok");
+                    assert_eq!(payload["tool_choice"], "none");
+                    json!({"role": "assistant", "content": "done"})
+                } else {
+                    assert_eq!(payload["tools"][0]["function"]["name"], "workspace_command");
+                    json!({
+                        "role": "assistant",
+                        "content": null,
+                        "tool_calls": [{
+                            "id": "call_openai_1",
+                            "type": "function",
+                            "function": {"name": "workspace_command", "arguments": r#"{"command":"ls"}"#}
+                        }]
+                    })
+                };
+                Json(json!({"choices": [{"message": response}]}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let provider =
+            Backend::new_direct(ProviderKind::OpenAI, endpoint, Some("sk-fixture")).unwrap();
+        let caps = provider.capabilities("gpt-6-luna", false).await.unwrap();
+        assert_eq!(caps.tools, Some(true));
+        assert!(!caps.web_search);
+        assert!(caps.reasoning_values.contains(&ReasoningValue::Level("medium".into())));
+
+        let reply = provider
+            .reply(
+                "gpt-6-luna",
+                &[json!({"role": "user", "content": "hello"})],
+                Toolset::default(),
+                0,
+                Some(&ReasoningValue::Level("medium".into())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.content.as_deref(), Some("hello from openai"));
+
+        let mut messages = vec![json!({"role": "user", "content": "list files"})];
+        let reply = provider
+            .reply(
+                "gpt-6-luna",
+                &messages,
+                Toolset {
+                    workspace: true,
+                    ..Toolset::default()
+                },
+                1,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.calls.len(), 1);
+        messages.push(reply.assistant);
+        messages.push(provider.tool_result(&reply.calls[0], "ok".into()));
+        let reply = provider
+            .reply(
+                "gpt-6-luna",
+                &messages,
+                Toolset {
+                    workspace: true,
+                    ..Toolset::default()
+                },
+                0,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.content.as_deref(), Some("done"));
         server.abort();
     }
 }

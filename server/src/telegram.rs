@@ -10,10 +10,13 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::store::Store;
+use crate::{
+    proxy::{self, ProxiedClient},
+    store::Store,
+};
 
 pub struct Telegram {
-    client: Client,
+    client: ProxiedClient,
     endpoint: Url,
     bot: i64,
     chat: i64,
@@ -86,12 +89,13 @@ impl Telegram {
             "OCTOPUS_TELEGRAM_MODE must be home or separate"
         );
         Ok(Some(Self {
-            client: Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(35))
-                .build()?,
+            client: proxy::build_client_with_override(
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(8))
+                    .timeout(Duration::from_secs(35)),
+                "OCTOPUS_TELEGRAM_PROXY",
+            )?,
             endpoint: Url::parse(&format!("https://api.telegram.org/bot{token}/"))
                 .map_err(|_| anyhow::anyhow!("Invalid Telegram endpoint"))?,
             bot,
@@ -319,7 +323,7 @@ mod tests {
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let connector = Telegram {
-            client: Client::builder().no_proxy().build().unwrap(),
+            client: proxy::build_client_direct(Client::builder()).unwrap(),
             endpoint: Url::parse(&format!(
                 "http://{}/bot1:fixture/",
                 listener.local_addr().unwrap()

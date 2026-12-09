@@ -157,6 +157,7 @@ impl Language {
             "Codex did not find the two Octopus hooks on the server" => {
                 "服务端缺少 Octopus 的两个 Hooks"
             }
+            "Choose ollama, openrouter, or openai" => "请选择 ollama、openrouter 或 openai",
             _ => english,
         }
     }
