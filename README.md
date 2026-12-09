@@ -1,284 +1,227 @@
-<p align="center">
-  <img src="assets/octopus-icon.png" width="128" alt="Octopus">
-</p>
+# Octopus
 
-<h1 align="center">Octopus Superintelligence OS</h1>
+Octopus 把持久化的 Home 对话、Projects、Agents 和 Tasks 放到 Linux 服务端，
+由原生 Android 和 Windows 客户端操作。服务端、任务队列、数据存储、模型适配和
+两端共用的客户端状态都用 Rust 实现。Windows 使用原生窗口和 Rust 绘制组件，
+Android 宿主通过 JNI 把 Rust 生成的界面模型渲染为系统控件。
 
-<p align="center">
-  <b>An experimental self-evolving agentic OS for long-horizon autonomy.</b><br>
-  Built on operating-system principles, where agents reshape their environment and steer the trajectory of their own work.
-</p>
+## Linux
 
-<p align="center">
-  <a href="https://github.com/miuuyy/Octopus-SI-OS/actions/workflows/quality.yml?query=branch%3Amain"><img src="https://github.com/miuuyy/Octopus-SI-OS/actions/workflows/quality.yml/badge.svg?branch=main" alt="Quality checks on main"></a>
-  <img src="https://img.shields.io/badge/research%20preview-4A9EFF?style=flat-square" alt="Research preview">
-  <img src="https://img.shields.io/badge/macOS%2014%2B-DCEBFA?style=flat-square" alt="macOS 14+">
-  <img src="https://img.shields.io/badge/Rust%20kernel-DCEBFA?style=flat-square" alt="Rust kernel">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/MIT-DCEBFA?style=flat-square" alt="MIT license"></a>
-</p>
-
-![Octopus OS](assets/octopus-os.gif)
-
-Octopus is an operating system for persistent agent work. Goals, permissions,
-runs, tools, context, and external events are explicit, durable records rather
-than state held inside a model loop. A small Rust kernel forms grants, admits
-artifact movements, and records them in an append-only ledger. Providers,
-channels, sensors, and tool rooms attach through registry-owned interfaces.
-
-The macOS client brings these together in Home, Projects, Agents, and Tasks.
-You can talk by text or voice and grant tools for files, browsers, desktop
-applications, and connected services. Home defaults to Gemini 4 Neon via
-Antigravity, while Codex backs initial sign-in, live voice, and dictation, and
-ChatGPT, Claude, Gemini, Vertex, and API-key providers attach the same way.
-Models and tools operate through declared contracts; neither is the runtime
-authority.
-
-**Self-evolution** means shaping the conditions of future work. Under policy, an
-agent can create and revise goals, change interfaces (triggers), add tools,
-organize workers, and arrange context and execution environments. These changes
-persist across tasks and runs: they affect what it notices, when it acts, what
-it works on, and which capabilities it can use next. The agent changes its
-environment, and that environment shapes its subsequent behavior, letting the
-system develop and improve itself across long-running work rather than one-off
-turns.
-
-> [!NOTE]
-> This is a research preview. For standard benchmarks or ordinary coding tasks,
-> Octopus gives you nothing that a plain agent loop like Codex CLI does not
-> already give you. It is built for **long-horizon, open-ended autonomy**, where
-> an agent organizes its own goals, triggers, and runs across hours and days. In
-> unsupervised runs so far, ChatGPT and Claude models wait for human direction
-> and do not sustain initiative on their own; genuine autonomous initiative has
-> emerged primarily in recent **Gemini 4** models, especially **Gemini 4 Neon**.
-> Active experiments focus there while the runtime stays provider-agnostic, with
-> ongoing runs and comparisons against plain Codex shared at
-> [@miu21590 on X](https://x.com/miu21590).
-
-## What you get
-
-<table>
-<tr><td><b>Home</b></td><td>One continuous conversation with the system. Type or talk. It can put live widgets on the screen while it works.</td></tr>
-<tr><td><b>Projects</b></td><td>A goal with its own context and permissions. What an agent may do in one project says nothing about another.</td></tr>
-<tr><td><b>Agents</b></td><td>Set one up once: a model, a role, and what it may touch. Underneath, an agent is not a program but two JSON files, so you can run as many as you want.</td></tr>
-<tr><td><b>Tasks</b></td><td>A piece of work you hand to an agent. Leave it running, come back later, pick up where it stopped.</td></tr>
-<tr><td><b>Terminal client</b></td><td>Chat, tasks, tools, files, and results in your terminal. Shares the same Home, Projects, and Agents with the desktop client.</td></tr>
-<tr><td><b>Applications</b></td><td>The outside world, plugged in: chat channels, MCP servers, other model providers.</td></tr>
-<tr><td><b>Drivers</b></td><td>Where the work physically happens: a folder, a git worktree, a browser, your desktop, a container, a remote machine.</td></tr>
-</table>
-
-## Get started
-
-Build from source using the steps below, or check
-[GitHub Releases](https://github.com/miuuyy/Octopus-SI-OS/releases) for
-published Apple Silicon disk images. The [getting-started guide](docs/getting-started.md)
-covers the installer, requirements, and the ad-hoc signing / Gatekeeper warning.
-If no binary is published, use the source build.
-
-You need macOS 14+, Swift 6.2+ (Xcode 26 or its Command Line Tools), Node 24, stable Rust, and a ChatGPT account (plus Antigravity if you keep the default Gemini 4 Neon model for Home). Without an account, you can explore the client in its read-only **Test** profile ([client guide](docs/client.md)), and additional providers (Gemini, Vertex, Claude Code, API-key or OpenAI-compatible endpoints) can be configured in **Applications**.
+发行构建提供 x86_64 Linux 和 aarch64 Alpine 的 musl 可执行文件。树莓派 5 需要
+64 位 Alpine，可用 `uname -m` 确认结果是 `aarch64`。从源码本机编译时使用
+Rust、C 编译器和系统证书。
 
 ```sh
-git clone https://github.com/miuuyy/Octopus-SI-OS.git
-cd Octopus-SI-OS
-npm ci --prefix app
+cargo build --locked --release -p octopus
 ```
 
-Then package the app, open it, and sign in with ChatGPT. Press Enter in the embedded terminal to start the system, pick what you want it to have, and say something.
+用普通用户运行服务。默认数据目录为 `~/.local/share/octopus`。测试或部署到
+指定目录时，设置 `OCTOPUS_DATA` 并使用该用户拥有的 `0700` 目录。
 
-<details>
-<summary><b>Package the app, step by step</b></summary>
-
-<br>
-
-The native build needs the headers of the Node version inside the pinned
-Electron, independently of the Node version running npm. The runtime helper
-downloads and verifies the headers pinned in `app/native/runtime.json`, then
-prints their path. Package and open the app:
+### Ollama
 
 ```sh
-headers="$(node app/native/runtime.cjs headers)" &&
-OCTOPUS_NATIVE_NODE_HEADERS="$headers" npm --prefix app run package:mac &&
-open -n ./app/build/Octopus.app
+export OCTOPUS_TOKEN="$(openssl rand -hex 32)"
+export OCTOPUS_OLLAMA_URL=http://127.0.0.1:11434
+export OCTOPUS_MODEL=your-installed-ollama-model
+./octopus serve
 ```
 
-Packaging builds the client, the release runtime, the capability executables, and the provider bridge, and bundles the managed Codex distribution. The result is `app/build/Octopus.app`, ad-hoc signed for this machine. It is not notarized, so Gatekeeper may warn.
+### OpenRouter
 
-Already running Octopus from this checkout? Do not rebuild the live bundle in
-place. Use the [staged self-update procedure](docs/development.md#updating-an-installation-that-runs-from-the-checkout).
-
-</details>
-
-<details>
-<summary><b>First run</b></summary>
-
-<br>
-
-1. **Sign in with ChatGPT.** It opens the browser. There is no terminal login.
-2. **Set a local password.** It guards the client on this machine.
-3. **Start the system.** The embedded terminal prepares a command ending in `octopus up`. Press Enter and wait for the ready state.
-4. **Pick a starting structure.** Projects, names, Home provider and model (defaulting to Antigravity with Gemini 4 Neon), and capabilities. Select **Set up Octopus**.
-5. **Say something in Home.** A reply proves the connection. A task that uses its tools proves that task's setup.
-
-For a new task, create an Agent first: choose a Project and a model, review its capabilities, then select it in the task composer.
-
-Model availability and usage limits belong to your provider account. Voice and some applications ask for their own credentials and macOS permissions.
-
-</details>
-
-<details>
-<summary><b>Start from a setup file</b></summary>
-
-<br>
-
-A setup file (`*.octopus-setup.json`) carries an Octopus's space, projects, capabilities and model, never its keys, accounts or history. On the first setup step, **Import setup…** fills the wizard from one; **Export setup…** on the review step, or **Settings → General → Setup file**, saves yours. Try it with the [Legacy watch setup file](registry/interface/world_legacy_watch/legacy-watch.octopus-setup.json). More in [Setup files](docs/getting-started.md#setup-files).
-
-</details>
-
-To use the terminal client, build it from the checkout and open Octopus:
+在 Linux 服务端的进程环境中设置 `OCTOPUS_OPENROUTER_API_KEY`。Home 和使用
+内置 Octopus Agent 的任务读取 `OCTOPUS_PROVIDER` 与 `OCTOPUS_MODEL`。例如可以选
+`openrouter/auto`，也可以填写 OpenRouter 模型目录里的具体模型 ID。
 
 ```sh
-npm --prefix app run build:cli
-./octopus
+export OCTOPUS_TOKEN="$(openssl rand -hex 32)"
+export OCTOPUS_PROVIDER=openrouter
+export OCTOPUS_MODEL=openrouter/auto
+./octopus serve
 ```
 
-See [Terminal client](docs/cli.md) for setup, keyboard controls, existing Home selection, and commands for scripts or other agents.
+两种提供方可以同时配置。在客户端的 **Tasks → Agents → +** 中选择提供方并填写模型
+ID。手动创建的 Agent 保留自己的提供方。启用工作区命令时，请选择支持工具调用的模型。
 
-### Agent server and WebUI
+将生成的连接令牌输入客户端。只运行容器命令时，可以省略模型配置。
+API 在 `127.0.0.1:4180` 监听，可通过
+`OCTOPUS_PORT` 更改端口。远程连接使用 HTTPS 反向代理，把 `/api/v1/`
+和 Authorization 请求头转发到服务端。
 
-Run `./octopus serve` to keep the runtime on a server and use it from a browser
-or the desktop client's **File → Connect to Agent Server…** menu. Both clients
-share the server's Home and tasks. See the [Agent server guide](docs/agent-server.md)
-for builds, server setup, and remote connections.
+## 主模型设置
 
-On Windows, build the portable [Agent Server desktop client](docs/agent-server.md#windows).
-The Windows GUI connects to the server that owns your Home.
-See [Serve from Windows](docs/agent-server.md#serve-from-windows) for the native server launcher.
+Android 和 Windows 连接服务端后，在 **设置** 里查看当前 Main 模型、调整思考档位。
+Octopus 从 Ollama 的 `/api/show` 或 OpenRouter 的 `/api/v1/models` 读取能力。
+选定档位后，服务端向 OpenRouter 提交 `reasoning_effort`，向 Ollama 提交 `think`。
+“提供方默认”沿用模型的默认行为。提供方未给出档位时，界面只显示能力状态。
+在同一页打开 **OpenRouter 联网搜索**，该功能使用 OpenRouter 的
+`openrouter:web_search` 服务端工具，回复会保留搜索来源。模型需要支持工具调用，
+搜索可能产生额外的 OpenRouter 费用。设置按 Main 的提供方和模型保存。
 
-## How it works
+## 在客户端安装 Codex 插件
 
-Two words carry the picture. **System** is everything Octopus can act on. **World** is everything else. They meet only at declared interfaces; there is no other route.
+升级 Linux 服务端和客户端后，打开 **插件 → Codex → 安装 Codex**。Linux x86_64 和
+aarch64 会下载并校验固定版本的官方 Codex CLI，安装到 `$OCTOPUS_DATA/codex-plugin/`。
+安装完成后点击 **使用 ChatGPT 登录**，打开官方授权页并输入应用显示的设备码。
+如果 ChatGPT 要求开启设备码登录，请在 ChatGPT 的安全设置中启用它。
 
-Underneath, there are a few primitives and no orchestrator:
+返回 Octopus 点 **为主模型启用**，Main 就可以调用 `codex_delegate`。选择支持工具调用的
+Ollama 或 OpenRouter 模型。Codex 插件用 ChatGPT 登录授权执行委托，在服务端保管
+自己的登录状态，可在插件页退出登录。
 
-- **Interface** - a typed port identified by its registry folder. Providers, channels, sensors, tool rooms, and workers are all interfaces; their packages own the implementation.
-- **Artifact** - the only thing that crosses a boundary: a message, a diff, a tool call, a memory.
-- **Run** - a durable execution record that parks and wakes on arriving artifacts. Data, not a process.
-- **Execution environment (EE)** - a goal-classified policy scope. Runs live in EEs; nested environments can only narrow authority.
-- **Worker** - what you would call an agent. Here it is a description, not a program: a role and a ceiling on what it may ever touch.
-- **Worker environment** - the room where tools physically act.
-- **Grant** - effective authority, formed at every arrival by intersecting the worker ceiling, EE chain, and run bindings. Policy inputs are stored; the grant is recomputed and enforced outside the model.
-- **Movement ledger** - the append-only record of boundary crossings, including refusals. Projections and indexes are rebuildable views, not the source of truth.
-- **Mark** - the proof that something happened, recorded only after a verifier passes.
+### 使用已安装的 Codex CLI
 
-<details>
-<summary><b>One turn, end to end</b></summary>
+Linux 上安装支持 `SessionStart` 和 `Stop` Hooks 的 Codex CLI，并用服务用户准备独立的登录配置。
 
-<br>
-
-You type a message in Home and Octopus reads a file to answer it.
-
-```mermaid
-sequenceDiagram
-  participant Op as You
-  participant Chat as Chat interface
-  participant K as Kernel
-  participant Prov as Provider interface
-  participant Door as Workspace room
-  Op->>Chat: types a message
-  Chat->>K: hands in an artifact
-  Note over K: form the grant, admit, record
-  K-->>Prov: movement recorded
-  Prov->>K: hands in a tool call
-  K-->>Door: movement recorded
-  Door->>Door: check the grant, run the tool
-  Door->>K: hands in the result
-  K-->>Prov: movement recorded
-  Prov->>K: hands in the reply
-  K-->>Chat: movement recorded
-  Chat->>Op: renders the reply
+```sh
+export OCTOPUS_CODEX_BIN=/absolute/path/to/codex
+export OCTOPUS_CODEX_HOME="$HOME/.local/share/octopus-codex"
+install -d -m 700 "$OCTOPUS_CODEX_HOME"
+CODEX_HOME="$OCTOPUS_CODEX_HOME" "$OCTOPUS_CODEX_BIN" login
+./octopus codex-hooks
 ```
 
-The kernel never pushes anything and never decodes a payload. Each interface is a live process reading its own movements. The provider interface builds what the model sees; the room's door checks the tool against the grant and runs it. The turn continues while the model keeps asking for tools and ends when it replies.
+把最后一条命令输出的 Hooks 合并到 `$OCTOPUS_CODEX_HOME/hooks.json`。用该配置打开
+Codex，在 `/hooks` 中检查并信任这两个 Hook，再以相同环境启动 `./octopus serve`。
+移动 `octopus` 可执行文件后，重新生成 Hooks 以更新路径。
 
-Every "movement recorded" is one row in the ledger. A refusal is a row too - typed, never a silent drop.
+Home 和选用内置 Octopus Agent 的任务可以调用 `codex_delegate`。主 Agent 把委托交给
+`codex exec`，工作目录是宿主机的 `$OCTOPUS_DATA/workspaces/`，和 Debian 容器的
+`/workspace` 共享文件。Codex 用自己的权限配置运行工具和编辑文件。Octopus 提供任务
+信息和文件读取的 MCP 工具，并在活动记录显示 Hook 生命周期和 Codex 的最终回复。
 
-</details>
+托管插件在 `$OCTOPUS_DATA/codex-plugin/profile/config.toml` 为缺少的键补上以下 Codex
+设置。使用外部 CLI 时，可以在 `$OCTOPUS_CODEX_HOME/config.toml` 设置相同的参数。
 
-## Extend it
+```toml
+default_permissions = ":workspace"
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+```
 
-Everything attaches the same way: a folder of JSON, plus a script or binary when it needs to run. None of it touches the kernel.
+## Telegram
 
-| You want | You add |
-| --- | --- |
-| A provider over an existing wire | One interface folder |
-| A channel or a sensor | One interface folder, with a process if it must listen - any language |
-| A worker (an agent) | A `system_worker_<name>/` folder: two JSON files |
-| A tool | A `tool.json` over a room's executable |
-| A check | A verifier folder: a descriptor and a script |
+在 BotFather 创建机器人，把 token 通过 Linux 服务的进程环境传入，并填写允许访问的
+私聊数字 ID。先在 Telegram 打开该机器人并发送 `/start`，然后发送普通文本。
 
-<details>
-<summary><b>The system can do this to itself</b></summary>
+```sh
+# 通过服务配置注入 OCTOPUS_TELEGRAM_BOT_TOKEN
+export OCTOPUS_TELEGRAM_CHAT_ID='123456789' # 换成你的私聊数字 ID
+export OCTOPUS_TELEGRAM_MODE=home
+./octopus serve
+```
 
-<br>
+`home` 在 Home 对话中提交消息。Android、Windows 和 Telegram 共用这段历史，
+机器人把对应的回复发回这条私聊。`separate` 是默认值，使用 Tasks 下单独的持久对话，
+同样由内置 Octopus Agent 回复。两种模式只接收配置 ID 对应用户的私聊文本。
+后台使用 Telegram 长轮询，同一机器人由一个 Octopus 实例负责收取消息。
+如果该机器人已有 Telegram webhook，先在旧集成里解除 webhook。
+连接器的启用状态和对话模式可在 **Applications** 查看。
 
-A run asked for something it has no sense for - say, to look at you - cannot. So it authors a run for a coder, with the artifacts that run must prove. The coder writes a small camera driver and registers it by creating a new interface folder. A verifier passes it. The descriptor is picked up live.
+## 沙盒
 
-The first time, that takes as long as a coder needs. The second time there is nothing to build. The system has a new input, and it got it by writing JSON and one script.
+Alpine 安装 `podman crun shadow-uidmap fuse-overlayfs catatonit`，Debian 或 Ubuntu
+安装 `podman crun uidmap fuse-overlayfs catatonit`。按 Podman 版本安装 rootless 网络助手，
+Podman 5.3 及以上用支持 `--map-host-loopback` 的 `passt`，旧版用 `slirp4netns`。给运行用户分配 subordinate UID/GID，
+并配置该用户可写的 `XDG_RUNTIME_DIR`。在同一个用户会话中预拉取镜像。
 
-More in [Scenarios](docs/scenarios.md).
+```sh
+podman --remote=false --runtime=crun pull docker.io/library/debian:bookworm-slim
+./octopus doctor
+```
 
-</details>
+所有 Agent 的工作区命令共用一个长期运行的 Debian Slim 容器。容器可联网，内部的 root
+映射到运行 Octopus 的宿主普通用户。可以用 `apt-get update`、`apt-get install` 和
+`apt-get purge` 管理软件，安装结果随容器保留。命令默认在 `/workspace` 用 Bash 执行，最长
+10 分钟。`/workspace` 可写挂载宿主机的 `$OCTOPUS_DATA/workspaces/`，旧项目目录
+保留在该目录下。文件与宿主机即时共享。
 
-The cookbook is [Extending Octopus](docs/contracts/EXTENSION_SURFACES.md).
+在客户端的 **Agents** 中新建 Agent 并启用 **Allow workspace commands**，
+然后在 **Tasks** 中选择这个 Agent。**Run as a shell command** 用于明确执行
+用户输入的命令。普通聊天也可以在已授权的 Agent 中调用工作区工具。
 
-<details>
-<summary><b>Desktop client - voice, tasks, and a view into the system</b></summary>
+### 连接宿主机代理
 
-The optional **macOS 14+** client is inspired by the ChatGPT desktop app. It
-brings together Home and voice calls, Projects and Tasks, split panes,
-Applications, Drivers, client Extensions, and experimental gesture controls.
-Topology and Movements expose the architecture behind the conversation.
+容器使用独立的网络命名空间。容器内访问 `host.containers.internal` 可以连接宿主上监听
+IPv4 回环地址的服务，例如 `http://host.containers.internal:7890`。
+在 Octopus 服务进程的环境中设置以下变量，工作区命令及其子进程就会收到标准的代理环境变量，
+包括 APT 使用的 `http_proxy` 和 `https_proxy`。
 
-The runtime works without this client; you can build your own. See the
-[client guide](docs/client.md) for the screens, their roles, and setup.
+```sh
+export OCTOPUS_SANDBOX_PROXY=http://127.0.0.1:7890
+```
 
-![Home during a voice call, with transcript and microphone, call, and audio controls](docs/images/client/voice-mode.png)
+设置值也可以使用 `host.containers.internal`。容器内的 `localhost` 仍指容器自身。
+升级后，用运行 Octopus 的同一用户执行 `./octopus sandbox stop` 和
+`./octopus sandbox start`，让已创建的容器应用新的网络配置并保留已安装的软件。
+更改代理地址后，将变量更新到 Octopus 的启动配置并重启服务。
 
-</details>
+在忽略 `CONTAINERS_CONF_OVERRIDE` 的旧版 Podman（如 Debian 12 的 4.3）上，已有的
+slirp4netns 容器需要在该用户的 `~/.config/containers/containers.conf` 的 `[engine]` 下
+将 `"allow_host_loopback=true"` 加入 `network_cmd_options`，再重启容器。如果旧容器的
+`host.containers.internal` 仍指向宿主网卡，用 `http://10.0.2.2:7890` 作为代理地址。
 
-## Standalone examples
+### 在沙盒里运行站点
 
-The [examples collection](examples/README.md) contains two independently runnable
-MIT-licensed companion tools:
+让站点监听容器内的 `0.0.0.0:8080`。首次创建沙盒时，Octopus 把它映射到宿主机的
+`127.0.0.1` 上的一个可用端口。需要固定端口或局域网访问时，在创建前设置
+`OCTOPUS_SITE_BIND=127.0.0.1:18080` 或 `OCTOPUS_SITE_BIND=0.0.0.0:18080`。
 
-- [mcp-identity-guard](examples/mcp-identity-guard/README.md): a Rust MCP stdio
-  gateway and trusted process-oracle demonstration (with local synthetic
-  overhead and spoof checks, not a general security guarantee).
-- [agent-ready-radar](examples/agent-ready-radar/README.md): a zero-dependency
-  Python scanner with a [60-domain, 420-probe survey](examples/agent-ready-radar/SURVEY_2026_11_17.md)
-  (a dated, purposive sample, not a web-wide readiness estimate).
+工作区命令可以在后台启动站点，并把标准输入和输出重定向。也可以把启动命令写进
+`/workspace/.octopus/start-sites.sh`。每次容器启动时会执行这个脚本，日志写入
+`/workspace/.octopus/sites.log`。容器和站点可在 Octopus 服务重启期间继续运行。
 
-See the collection for quickstarts, data, reproduction steps, and scope
-boundaries. Neither tool requires Octopus.
+```sh
+./octopus sandbox start   # 启动容器并显示站点地址
+./octopus sandbox status  # 查看状态和端口
+./octopus sandbox stop    # 停止容器，保留文件和已装软件
+```
 
-## Documentation
+## Android
 
-- [Getting started](docs/getting-started.md) - build, first setup, local data.
-- [Desktop client](docs/client.md) - Home, Tasks, voice, Extensions, and the package catalogs.
-- [Architecture](docs/architecture.md) - System and World, the primitives, one turn end to end.
-- [Scenarios](docs/scenarios.md) - what the primitives are meant to express.
-- [Contracts](docs/contracts/README.md) - policy, artifacts, interfaces, workers, environments, tools, verifiers, the ledger.
-- [Extending Octopus](docs/contracts/EXTENSION_SURFACES.md) - adding providers, channels, workers, tools, checks.
-- [Security model](docs/security-model.md) - trust boundaries and known risks.
-- [Glossary](docs/glossary.md) · [Development](docs/development.md) · [Troubleshooting](TROUBLESHOOTING.md)
+Android 的右上角地球按钮可选择 **跟随系统**、**English** 或 **简体中文**。
+语言设置会保存。手机沿用旧版的 48 dp 顶栏、全宽内容区和左侧抽屉。
+在平板上，当应用窗口至少为 600 dp 宽时，任务列表和对话区会并排显示。
+窗口变窄或在分屏中缩小时可从左上角重新打开抽屉，当前会话和草稿会保留。
 
----
+APK 支持 Android 7.0 及以上的 arm64-v8a 和 x86_64。构建需要 Linux x86_64、
+JDK 21、Android SDK、NDK、`zip`，以及以下 Rust 目标。
 
-Home state is stored locally in `~/.octopus` by default; provider calls and
-connected applications can send data off-machine. Grants constrain boundary
-crossings, and enforced-mode tools run in a deny-by-default sandbox. Full-access
-rooms and explicitly unsandboxed processes do not have that isolation - see the
-[security model](docs/security-model.md). Grant only what you are comfortable granting.
+```sh
+sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+rustup target add aarch64-linux-android x86_64-linux-android
+./android/build.sh
+adb install -r android/build/octopus-debug.apk
+```
 
-Independent software, not affiliated with or endorsed by OpenAI. Stored formats may change between preview builds.
+在手机上填写 HTTPS 地址和连接令牌。USB 调试时也可以执行
+`adb reverse tcp:4180 tcp:4180`，再连接 `http://127.0.0.1:4180`。
+构建生成本地签名的调试 APK。
 
-[MIT license](LICENSE) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+## Windows
+
+在 Windows 10 或 11 x64 上启动 `Octopus.exe`，填写 Linux 服务端的 HTTPS 地址和连接令牌。
+客户端需要支持 OpenGL 2.0 或更高版本的显卡驱动。
+窗口保留原桌面版的图标栏、Projects、Agents 和 Tasks 侧栏，以及独立的对话区。
+标题栏右侧可选跟随系统语言、英文或简体中文。内置常用中文字形来自 Noto Sans CJK SC，
+其字体许可证随构建包提供。
+从源码构建需要 Rust 和 Visual Studio C++ Build Tools。
+
+```powershell
+cargo build --locked --release -p octopus-windows
+.\target\release\Octopus.exe
+```
+
+## 验证
+
+```sh
+cargo fmt --all --check
+cargo check --locked --workspace
+python3 tests/smoke.py target/release/octopus
+python3 tests/smoke.py target/release/octopus --sandbox
+```
+
+普通冒烟测试用本地 Ollama 协议测试服务验证对话与持久化。
+`cargo test --locked -p octopus` 用本地 HTTP 服务验证 OpenRouter 鉴权和工具调用。加
+`--sandbox` 后也会启动实际 Debian Slim 容器。CI 分别在 x86_64 和 aarch64
+的 Alpine 环境构建并测试运行时，并为 Windows x64 构建 `Octopus.exe`。

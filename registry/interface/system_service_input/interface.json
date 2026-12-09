@@ -1,9 +1,0 @@
-{
-  "id": "system_service_input",
-  "interface_type": "system",
-  "role": "service",
-  "direction": "bidirectional",
-  "source_names": ["input"],
-  "interface_driver_ref": "checked_input_intake",
-  "interface_driver_config": {"private_config": {"notification_action": "followup"}}
-}

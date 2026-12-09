@@ -1,5 +1,0 @@
-[advisories]
-yanked = "deny"
-unmaintained = "all"
-unsound = "all"
-unused-ignored-advisory = "deny"

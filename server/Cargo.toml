@@ -1,0 +1,25 @@
+[package]
+name = "octopus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+octopus-protocol = { path = "../protocol" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustix = { version = "1", features = ["fs", "process"] }
+sha2 = "0.10"
+subtle = "2"
+fs2 = "0.4"
+tempfile = "3"
+flate2 = "1"
+tar = "0.4"
+toml_edit = "0.25"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "net", "process", "signal", "io-util", "sync", "time"] }

@@ -1,5 +1,0 @@
-node_modules/
-dist/
-public/mediapipe/
-*.tsbuildinfo
-.DS_Store
