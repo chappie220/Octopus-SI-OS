@@ -132,7 +132,7 @@ impl WebAuth {
                     Client::builder()
                         .redirect(reqwest::redirect::Policy::none())
                         .connect_timeout(Duration::from_secs(5))
-                        .timeout(Duration::from_secs(5)),
+                        .timeout(Duration::from_secs(10)),
                 )?;
                 Some(Arc::new(Turnstile {
                     site_key,

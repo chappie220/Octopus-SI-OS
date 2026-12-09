@@ -426,55 +426,87 @@
       );
     }
 
-    if (state.error) {
-      card.appendChild(
-        el("div", {
-          className: "error-banner error-banner-inline",
-          textContent: t(state.error)
-        })
-      );
+    const errorBox = el("div", {
+      className: "error-banner error-banner-inline",
+      textContent: state.error ? t(state.error) : ""
+    });
+    if (!state.error) {
+      errorBox.hidden = true;
     }
+    card.appendChild(errorBox);
+
+    const submitBtn = el("button", {
+      type: "submit",
+      className: "btn btn-primary btn-full",
+      disabled: state.busy,
+      textContent: state.busy ? t("Signing in…") : t("Sign in")
+    });
+
+    const showLoginError = (msg) => {
+      state.error = msg;
+      errorBox.textContent = t(msg);
+      errorBox.hidden = !msg;
+    };
 
     const form = el("form", {
       onSubmit: async (e) => {
         e.preventDefault();
         if (state.busy) return;
+        let turnstileToken = state.turnstileToken;
+        if (hasTurnstile && !turnstileToken && window.turnstile && state.turnstileWidgetId !== null) {
+          try {
+            turnstileToken = window.turnstile.getResponse(state.turnstileWidgetId) || "";
+          } catch (_) {}
+        }
+        if (hasTurnstile && !turnstileToken) {
+          showLoginError("Complete a new human verification and try again.");
+          return;
+        }
+        const isAdmin = hasAdmin && state.loginMode === "admin";
+        const username = isAdmin ? form.elements.username.value : "";
+        const password = isAdmin ? form.elements.password.value : "";
+        const token = isAdmin ? "" : form.elements.token.value.trim();
+
         state.busy = true;
-        state.error = "";
-        render();
+        showLoginError("");
+        submitBtn.disabled = true;
+        submitBtn.textContent = t("Signing in…");
         try {
-          if (hasAdmin && state.loginMode === "admin") {
-            const username = form.elements.username.value;
-            const password = form.elements.password.value;
+          if (isAdmin) {
             await apiFetch("/auth/login", {
               method: "POST",
               body: JSON.stringify({
                 username,
                 password,
-                turnstile_token: hasTurnstile ? state.turnstileToken : undefined
+                turnstile_token: hasTurnstile ? turnstileToken : undefined
               })
             });
           } else {
-            const token = form.elements.token.value.trim();
             await apiFetch("/auth/token", {
               method: "POST",
               body: JSON.stringify({
                 token,
-                turnstile_token: hasTurnstile ? state.turnstileToken : undefined
+                turnstile_token: hasTurnstile ? turnstileToken : undefined
               })
             });
           }
           state.authenticated = true;
+          state.turnstileToken = "";
+          state.turnstileWidgetId = null;
           state.screen = "home";
           state.selectedTaskId = "home";
           await refreshWorkspace(true);
           startPolling();
+          render();
         } catch (err) {
-          state.error = err.message || "Could not reach Octopus";
+          showLoginError(err.message || "Could not reach Octopus");
           resetTurnstile();
         } finally {
           state.busy = false;
-          render();
+          if (!state.authenticated) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = t("Sign in");
+          }
         }
       }
     });
@@ -529,14 +561,7 @@
       form.appendChild(tsBox);
     }
 
-    form.appendChild(
-      el("button", {
-        type: "submit",
-        className: "btn btn-primary btn-full",
-        disabled: state.busy,
-        textContent: state.busy ? t("Signing in…") : t("Sign in")
-      })
-    );
+    form.appendChild(submitBtn);
 
     card.appendChild(form);
 
