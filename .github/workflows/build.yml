@@ -31,7 +31,10 @@ jobs:
             su builder -c "curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
             su builder -c "cd /build && . ~/.cargo/env && cargo build --release --locked -p octopus"
             su builder -c "cd /build && python3 tests/smoke.py target/release/octopus"
-            tar -czf "/out/octopus-linux-$ARCH.tar.gz" -C /build/target/release octopus -C /build LICENSE README.md deploy/openrc
+            mkdir -p /pkg/deploy
+            cp /build/target/release/octopus /build/LICENSE /build/README.md /pkg/
+            cp -r /build/deploy/openrc /pkg/deploy/openrc
+            tar -czf "/out/octopus-linux-$ARCH.tar.gz" -C /pkg octopus LICENSE README.md deploy
           '
       - uses: actions/upload-artifact@v4
         with:
@@ -73,11 +76,20 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_BIN="$(dirname "$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)")"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "$SDK_BIN" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDK_BIN/sdkmanager" --licenses >/dev/null || true
+          "$SDK_BIN/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
       - run: android/build.sh
       - name: Enable the Android emulator
         run: |
